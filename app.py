@@ -7,10 +7,11 @@ import streamlit as st
 
 from exporter import export_session
 from gemini_service import TutorServiceError, get_tutor_response
-from rendering import character_counts, sanitize_diff
+from rendering import character_counts, sanitize_diff, sentence_count
 from settings import ServerSettings, load_server_settings
 from topics import LEVELS, TOPIC_BY_ID, TOPIC_GROUPS
-from workflow import ChatMessage, LearningSession, STAGE_NAMES, Stage, apply_response, submission_hint
+from workflow import (LearningSession, STAGE_NAMES, WRITING_TYPES, Stage, apply_control_request,
+                      apply_response, upgrade_session)
 
 BASE_DIR = Path(__file__).resolve().parent
 
@@ -43,6 +44,7 @@ def sidebar():
             )
         else:
             topic_id = group.topic_ids[0]
+        writing_type = st.selectbox("Dạng bài", WRITING_TYPES, key="selected_writing_type")
         topic = TOPIC_BY_ID[topic_id]
         st.caption(topic.description)
         if topic.unit_number is not None:
@@ -63,16 +65,18 @@ def sidebar():
             st.markdown(f"**{word.word}** · {word.meaning}")
         st.divider()
         reset = st.button("Bắt đầu lại phiên học mới", width="stretch")
-        st.caption("Đổi chủ đề, tiểu bài hoặc trình độ sẽ mở phiên học mới. Hãy tải phiếu trước nếu muốn giữ bài.")
+        st.caption("Đổi chủ đề, tiểu bài, trình độ hoặc dạng bài sẽ mở phiên mới. Hãy tải phiếu trước nếu muốn giữ bài.")
         with st.expander("Cách học cùng hanwrite"):
-            st.write("Chọn chủ đề; với bài 3–9, chọn thêm tiểu bài. Viết một câu mỗi lượt, đọc góp ý và theo dõi bản nháp. Sau 4 câu, tự ghép đoạn và gửi lại để nhận tổng kết.")
+            st.write("Chọn chủ đề, tiểu bài và dạng bài. Chia sẻ ý tưởng hoặc viết một/nhiều câu theo điều bạn muốn nói. Gia sư sẽ hỏi tiếp, giúp phát triển ý và giữ dàn ý của bạn.")
+            st.write("Gõ **ghép bài** khi muốn sắp xếp bản nháp, **viết tiếp** để phát triển thêm, **chấm bài** khi muốn nhận đánh giá. Bạn tự quyết định độ dài và lúc hoàn thiện.")
+            st.write("Gửi **Bản mới:** kèm toàn bộ bài để thay bản nháp, hoặc **Chấm bài:** kèm bài mới để đánh giá bản đó. Bạn có thể sửa tiếp sau khi chấm.")
             st.caption("Đây là hoạt động luyện viết dành cho người học TOPIK I; không phải phần thi viết chính thức của TOPIK I.")
-    return topic, level, reset
+    return topic, level, writing_type, reset
 
 
 def render_header(session):
     st.markdown('<div class="hero"><div><div class="eyebrow">Không gian luyện viết · TOPIK I</div>'
-                '<h1>Luyện viết tiếng Hàn</h1><p>Mỗi lần một câu. Có gia sư đồng hành cùng bạn.</p></div>'
+                '<h1>Luyện viết tiếng Hàn</h1><p>Từ ý tưởng của bạn đến bài viết trọn vẹn.</p></div>'
                 '<div class="hero-korean">한 문장씩,<br>한 걸음씩.<br><small>Từng câu viết, từng bước tiến.</small></div></div>', unsafe_allow_html=True)
     items = []
     for number, name in enumerate(STAGE_NAMES, 1):
@@ -80,7 +84,7 @@ def render_header(session):
         icon = "✓" if number < session.stage else str(number)
         items.append(f'<div class="path-step {state}"><span class="step-number">{icon}</span><span>{name}</span></div>')
     st.markdown('<div class="lesson-path" aria-label="Tiến trình phiên học">' + "".join(items) + '</div>', unsafe_allow_html=True)
-    progress = 1.0 if session.stage == Stage.SUMMARY else len(session.sentences) / 5
+    progress = (int(session.stage) - 1) / 3
     st.progress(progress, text=f"Bước {int(session.stage)}/4 · {STAGE_NAMES[session.stage - 1]}")
     topic = TOPIC_BY_ID[session.topic_id]
     if topic.unit_number is not None:
@@ -107,29 +111,27 @@ def render_message(message):
 def render_chat(session, settings: ServerSettings):
     topic = TOPIC_BY_ID[session.topic_id]
     st.markdown('<div class="workspace-heading"><div><h2>Trò chuyện cùng gia sư</h2>'
-                f'<p>{escape(topic.name)} · {escape(session.level)}</p></div><span class="pill">Cùng bạn từng câu</span></div>', unsafe_allow_html=True)
+                f'<p>{escape(topic.name)} · {escape(session.level)} · {escape(session.writing_type)}</p></div><span class="pill">Theo mạch ý của bạn</span></div>', unsafe_allow_html=True)
     with st.container(key="chat_shell"):
         with st.container(height=520, border=False, key="chat_history"):
             for message in session.messages:
                 render_message(message)
-        completed = session.stage == Stage.SUMMARY
-        placeholder = ("Phiên học đã hoàn tất. Hẹn gặp bạn ở bài viết tiếp theo!" if completed else
-                       "Gõ đoạn văn đã ghép của bạn…" if session.stage == Stage.ASSEMBLY else
-                       "Gõ một câu tiếng Hàn hoặc hỏi gia sư…")
-        submitted = st.chat_input(placeholder, key=f"chat_input_{session.id}", max_chars=2000,
-                                  disabled=not bool(settings.api_key) or completed)
+        placeholder = ("Gửi bản đã ghép, viết thêm ý hoặc gõ chấm bài…" if session.stage == Stage.ASSEMBLY else
+                       "Chia sẻ ý tưởng, viết một/nhiều câu hoặc gửi cả bài…")
+        submitted = st.chat_input(placeholder, key=f"chat_input_{session.id}", max_chars=12000,
+                                  disabled=not bool(settings.api_key))
     if not settings.api_key:
         st.info("Gia sư chưa sẵn sàng. Bạn vẫn có thể xem và chọn bài học; vui lòng quay lại sau.")
-    elif completed:
-        st.caption("Bạn đã hoàn thành buổi học. Phiếu tổng kết đang sẵn sàng ở cột bên phải.")
+    elif session.final_response:
+        st.caption("Đã có đánh giá bên phải. Bạn vẫn có thể sửa hoặc phát triển thêm rồi yêu cầu chấm lại.")
     else:
         st.caption("Cứ viết theo cách của bạn. Mình sẽ cùng sửa từng chút một.")
 
     if submitted and submitted.strip():
         text = submitted.strip()
-        hint = submission_hint(session, text)
-        if hint:
-            session.messages.extend([ChatMessage("user", text), ChatMessage("assistant", hint)])
+        controlled = apply_control_request(session, text)
+        if controlled is not None:
+            st.session_state.lesson = controlled
             st.session_state.pop("failed_submission", None)
             st.session_state.pop("service_error", None)
             st.rerun()
@@ -153,7 +155,7 @@ def render_chat(session, settings: ServerSettings):
 def render_draft(session):
     with st.container(border=True, key="draft_panel"):
         st.markdown('<div class="paper-korean">나의 글</div><div class="paper-heading"><strong>Bản nháp của bạn</strong>'
-                    f'<span class="pill">{len(session.sentences)}/4 câu</span></div>', unsafe_allow_html=True)
+                    f'<span class="pill">{sentence_count(session.paragraph)} câu</span></div>', unsafe_allow_html=True)
         if session.sentences:
             st.markdown(f'<div class="draft-text">{escape(session.paragraph)}</div>', unsafe_allow_html=True)
         else:
@@ -162,6 +164,17 @@ def render_draft(session):
         total, compact = character_counts(session.paragraph)
         st.markdown(f'<div class="counter-row"><span><strong>{total}</strong> ký tự có khoảng trắng</span>'
                     f'<span><strong>{compact}</strong> không khoảng trắng</span></div>', unsafe_allow_html=True)
+
+    with st.expander("Mạch ý của bạn", expanded=bool(session.outline)):
+        if session.outline:
+            for index, item in enumerate(session.outline, 1):
+                st.markdown(f"**{index}. {escape(item.heading)}**")
+                st.write(item.idea)
+        else:
+            st.caption("Dàn ý sẽ hình thành từ những điều bạn chia sẻ. Bạn có thể đổi thứ tự hoặc bỏ ý bất cứ lúc nào.")
+        if session.readiness_reason:
+            st.write(session.readiness_reason)
+        st.caption("Gõ ghép bài để sắp xếp ý, chấm bài để nhận đánh giá. Không có số câu bắt buộc.")
 
     with st.container(border=True, key="checklist_panel"):
         st.markdown("#### Ngữ pháp mình đã dùng")
@@ -175,14 +188,14 @@ def render_draft(session):
                    f"Tiểu bài này có {target_count} mục tiêu để thử sức.")
 
     if session.final_response:
-        st.markdown("### Bài viết của bạn đã hoàn thành")
+        st.markdown("### Đánh giá bản viết hiện tại")
         st.metric("Tổng điểm", f"{sum(score.score for score in session.final_response.scores)}/100")
         for score in session.final_response.scores:
             st.progress(score.score / 25, text=f"{score.criterion}: {score.score}/25")
             st.caption(score.comment)
         with st.expander("Bản tham khảo tự nhiên hơn · TOPIK I", expanded=True):
             st.write(session.final_response.reference_paragraph)
-        with st.expander("Đoạn văn gốc bạn đã gửi"):
+        with st.expander("Bài gốc được đánh giá"):
             st.write(session.final_original)
 
 
@@ -226,7 +239,7 @@ def render_tracker(session):
     if session.sentences:
         st.divider()
         st.caption("Mang bài viết và kiến thức đã học về ôn lại." if session.final_response else
-                   "Bạn có thể lưu phiếu tạm thời ngay bây giờ. Điểm và bản tham khảo có sau khi gửi đoạn văn.")
+                   "Bạn có thể lưu phiếu tạm thời. Gõ chấm bài khi muốn nhận điểm và bản tham khảo.")
         try:
             data = export_session(session)
             st.download_button("Tải phiếu tổng kết (.docx)", data=data,
@@ -243,10 +256,12 @@ def main():
     # Xóa dữ liệu của ô nhập khóa ở phiên bản cũ nếu người dùng còn giữ phiên mở.
     st.session_state.pop("gemini_api_key", None)
     settings = load_server_settings(BASE_DIR / ".env", st.secrets)
-    topic, level, reset = sidebar()
+    topic, level, writing_type, reset = sidebar()
     session = st.session_state.get("lesson")
-    if session is None or session.topic_id != topic.id or session.level != level or reset:
-        session = LearningSession.new(topic.id, level)
+    if session is not None:
+        session = upgrade_session(session)
+    if session is None or session.topic_id != topic.id or session.level != level or session.writing_type != writing_type or reset:
+        session = LearningSession.new(topic.id, level, writing_type)
         st.session_state.lesson = session
         st.session_state.pop("service_error", None)
         st.session_state.pop("failed_submission", None)

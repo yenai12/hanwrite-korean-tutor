@@ -160,7 +160,7 @@ TOPICS = (
          Question("Bạn thấy cuối tuần đó thế nào? Vì sao?", "주말이 어땠어요? 왜요?")),
     ),
     Topic(
-        "family", "Gia đình", "우리 가족", "Giới thiệu những người thân yêu bằng bốn câu đơn giản.",
+        "family", "Gia đình", "우리 가족", "Giới thiệu những người thân yêu theo những điều bạn muốn kể.",
         {LEVELS[0]: ("subject", "exist", "and_noun"), LEVELS[1]: ("subject", "and", "because")},
         (Vocabulary("가족", "gia đình", "우리 가족은 네 명이에요."),
          Vocabulary("부모님", "bố mẹ", "부모님은 집에 계세요."),

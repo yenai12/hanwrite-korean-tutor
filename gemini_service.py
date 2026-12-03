@@ -67,7 +67,7 @@ def get_tutor_response(session: LearningSession, text: str, api_key: str, model:
             config = types.GenerateContentConfig(
                 system_instruction=SYSTEM_PROMPT,
                 # Gemini mới không dùng temperature/top_p/top_k tùy chỉnh.
-                max_output_tokens=8192,
+                max_output_tokens=16384,
                 response_mime_type="application/json",
                 response_json_schema=TutorResponse.model_json_schema(),
             )

@@ -1,13 +1,14 @@
-"""State machine: tiến trình do Python kiểm soát, không tin next_stage từ AI."""
+"""Lộ trình viết mở: học sinh sở hữu mạch ý và quyết định khi ghép/chấm bài."""
 
 import re
+import unicodedata
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import MISSING, dataclass, field, fields
 from enum import IntEnum
 from uuid import uuid4
 
-from models import CRITERIA, TutorResponse, VocabItem, WordRelation, WritingError
-from rendering import contains_hangul, make_diff, sentence_count
+from models import CRITERIA, OutlineItem, TutorResponse, VocabItem, WordRelation, WritingError
+from rendering import contains_hangul, make_diff
 from topics import TOPIC_BY_ID
 
 
@@ -18,29 +19,76 @@ class Stage(IntEnum):
     SUMMARY = 4
 
 
-STAGE_NAMES = ("Gợi ý ý tưởng", "Viết & Sửa từng câu", "Ghép đoạn văn", "Tổng kết & Xuất phiếu")
+WRITING_TYPES = ("Đoạn văn", "Bài văn nhiều đoạn")
+STAGE_NAMES = ("Khám phá ý tưởng", "Phát triển bài viết", "Sắp xếp & Hoàn thiện", "Tổng kết & Xuất phiếu")
 ASSEMBLY_GUIDANCE = (
-    "Bạn đã viết đủ **4 câu** rồi! Bây giờ, hãy dùng bản nháp bên phải để ghép thành "
-    "một đoạn văn, rồi **gõ hoặc dán lại toàn bộ đoạn vào ô chat**.\n\n"
-    "Chọn ít nhất một từ nối phù hợp: **그리고** (và), **그래서** (vì vậy), "
-    "**그런데** (nhưng/mà), **하지만** (tuy nhiên). Không cần dùng tất cả. "
-    "Giữ đủ bốn ý và dùng dấu câu phù hợp kết thúc từng câu."
+    "Mình cùng sắp xếp bài theo **mạch ý của bạn** nhé. Đọc bản nháp, chọn ý mở đầu, "
+    "triển khai các ý liên quan rồi khép lại bằng điều bạn muốn nhấn mạnh. "
+    "Có thể dùng 그리고, 그래서, 그런데, 하지만 khi phù hợp; không cần chèn từ nối gượng ép.\n\n"
+    "Bạn có thể gửi cả bản đã ghép để mình góp ý, hoặc tiếp tục bổ sung ý. "
+    "Khi muốn nhận điểm và tổng kết, gõ **chấm bài**; mình sẽ xem bản viết hiện tại. "
+    "Nếu có bản mới, gửi **Chấm bài:** kèm toàn bộ bài ở bên dưới."
 )
-CONNECTOR = re.compile(r"(?<![가-힣])(?:그리고|그래서|그런데|하지만)(?![가-힣])")
+DEVELOP_QUESTION = "Bạn muốn bổ sung ý nào hoặc chỉnh sửa phần nào để bài thể hiện đúng điều mình muốn nói?"
+
+
+def _normalize(text: str) -> str:
+    text = text.casefold().replace("đ", "d")
+    return " ".join("".join(char for char in unicodedata.normalize("NFD", text)
+                            if unicodedata.category(char) != "Mn").split()).strip(" /:.,!?")
+
+
+_REQUESTS = {
+    "compose": {"ghep", "ghep bai", "ghep doan", "ghep doan van", "hoan thien bai", "sap xep bai",
+                "em muon ghep bai", "minh muon ghep bai", "em muon ghep doan", "ghep bai giup em"},
+    "finalize": {"cham", "cham bai", "cham bai giup em", "cham bai giup minh", "tong ket", "tong ket bai",
+                 "em da viet xong", "minh da viet xong", "bai da xong", "danh gia bai viet"},
+    "develop": {"viet tiep", "em muon viet tiep", "minh muon viet tiep", "bo sung y", "phat trien them"},
+}
+_REVISION_LABELS = {"ban moi", "bai moi", "sua toan bai", "viet lai", "bai viet cua em", "doan van cua em"}
+
+
+def split_submission(text: str) -> tuple[str, str]:
+    """Tách lời điều khiển khỏi bài viết, không đưa lời điều khiển vào diff/điểm."""
+    stripped = text.strip()
+    header, separator, body = stripped.partition("\n")
+    if ":" in header:
+        label, _, same_line = header.partition(":")
+        rest = same_line + ("\n" + body if separator else "")
+    else:
+        label, rest = header, body if separator else ""
+    normalized = _normalize(label)
+    for intent, phrases in _REQUESTS.items():
+        if normalized in phrases:
+            return intent, rest.strip()
+    if normalized in _REVISION_LABELS:
+        return "revise", rest.strip()
+    return "", stripped
+
+
+def is_final_request(text: str) -> bool:
+    return split_submission(text)[0] == "finalize"
+
+
+def submission_text(session: "LearningSession", text: str) -> str:
+    intent, body = split_submission(text)
+    return session.student_draft if intent == "finalize" and not body else body
 
 
 def assembly_guidance(session: "LearningSession") -> str:
-    """Giữ đúng chức năng giao tiếp của các tiểu bài có hỏi/đề nghị/mệnh lệnh."""
     topic = TOPIC_BY_ID[session.topic_id]
-    if getattr(topic, "unit_number", None) is None:
-        return ASSEMBLY_GUIDANCE
-    return ASSEMBLY_GUIDANCE + (
-        "\n\nVới tiểu bài **" + topic.lesson_title + "**, hãy đặt bốn câu trong cùng "
-        "một ngữ cảnh. Nếu đang luyện câu hỏi, lời đề nghị hoặc lời hướng dẫn, bạn có thể "
-        "giữ nguyên các kiểu câu đó trong một đoạn trao đổi/thông báo ngắn; "
-        "không cần đổi tất cả sang câu kể. Câu hỏi dùng dấu **?**, câu kể hoặc lời hướng dẫn "
-        "dùng dấu **.** hoặc **!**."
-    )
+    guidance = ASSEMBLY_GUIDANCE
+    if session.writing_type == WRITING_TYPES[1]:
+        guidance += "\n\nVới bài văn nhiều đoạn, mỗi đoạn nên triển khai một ý chính; bạn tự chọn thứ tự và cách chia đoạn phù hợp."
+    if session.outline:
+        guidance += "\n\n**Những ý bạn đã chia sẻ**\n" + "\n".join(
+            f"{index}. **{item.heading}**: {item.idea}" for index, item in enumerate(session.outline, 1)
+        )
+        guidance += "\n\nBạn có thể giữ thứ tự này hoặc nói cho mình cách sắp xếp bạn muốn."
+    if topic.unit_number is not None:
+        guidance += (f"\n\nTrong tiểu bài **{topic.lesson_title}**, vẫn có thể giữ câu hỏi, "
+                     "lời đề nghị hoặc lời hướng dẫn nếu đúng tình huống; không cần đổi tất cả thành câu kể.")
+    return guidance
 
 
 @dataclass
@@ -53,6 +101,7 @@ class ChatMessage:
 
 @dataclass
 class SentenceRecord:
+    """Một phần viết có thể chứa nhiều câu và nhiều đoạn."""
     original: str
     corrected: str
     errors: list[WritingError]
@@ -72,34 +121,41 @@ class LearningSession:
     relations: list[WordRelation] = field(default_factory=list)
     final_original: str = ""
     final_response: TutorResponse | None = None
+    writing_type: str = WRITING_TYPES[0]
+    current_question: str = ""
+    outline: list[OutlineItem] = field(default_factory=list)
+    ready_to_compose: bool = False
+    readiness_reason: str = ""
 
     @classmethod
-    def new(cls, topic_id: str, level: str):
-        session = cls(topic_id, level)
+    def new(cls, topic_id: str, level: str, writing_type: str = WRITING_TYPES[0]):
+        session = cls(topic_id, level, writing_type=writing_type)
         topic = TOPIC_BY_ID[topic_id]
-        if getattr(topic, "unit_number", None) is not None:
+        if topic.unit_number is not None:
             goals = "\n".join(f"- {goal}" for goal in topic.learning_goals)
-            greeting = (
-                f"안녕하세요! Hôm nay mình cùng học **Bài {topic.unit_number} · {topic.unit_name} "
-                f"({topic.korean})**, tiểu bài {topic.lesson_number}:\n\n"
-                f"**{topic.lesson_title}**\n\n"
-                f"**Mục tiêu buổi học**\n{goals}\n\n"
-                "Bạn viết một câu mỗi lượt, mình góp ý rồi cùng ghép bốn câu thành một đoạn "
-                "phù hợp với tình huống của tiểu bài. Bạn có thể hỏi bằng tiếng Việt nếu cần gợi ý.\n\n"
-            )
+            greeting = (f"안녕하세요! Hôm nay mình cùng học **Bài {topic.unit_number} · {topic.unit_name} "
+                        f"({topic.korean})**, tiểu bài {topic.lesson_number}:\n\n"
+                        f"**{topic.lesson_title}**\n\n**Mục tiêu buổi học**\n{goals}\n\n")
         else:
-            greeting = (
-                "안녕하세요! Mình là gia sư viết tiếng Hàn của bạn. Hôm nay mình cùng viết về "
-                f"**{topic.name.lower()}** nhé.\n\n"
-                "Mình sẽ đi từng câu với bạn: bạn viết, mình góp ý, rồi mình cùng ghép thành một đoạn. "
-                "Bạn có thể hỏi bằng tiếng Việt nếu chưa biết bắt đầu thế nào.\n\n"
-            )
-        session.messages.append(ChatMessage("assistant", greeting + topic.questions[0].markdown()))
+            greeting = ("안녕하세요! Mình là gia sư viết tiếng Hàn của bạn. Hôm nay mình cùng viết về "
+                        f"**{topic.name.lower()}** nhé.\n\n")
+        greeting += (f"Mình sẽ cùng bạn xây dựng **{writing_type.lower()}** theo những điều bạn muốn nói. "
+                     "Bạn có thể chia sẻ ý tưởng bằng tiếng Việt, gửi từng ý, nhiều câu hoặc cả phần nháp. "
+                     "Mình sẽ hỏi tiếp dựa trên ý của bạn, góp ý cách diễn đạt và giúp nối thành bài mạch lạc.\n\n"
+                     "Khi muốn sắp xếp bài, gõ **ghép bài**; khi đã hài lòng, gõ **chấm bài**. "
+                     "Bạn vẫn có thể viết tiếp hoặc chỉnh sửa sau đó. "
+                     "Hãy bắt đầu từ ý bạn thích; câu hỏi dưới đây chỉ là gợi ý.\n\n")
+        session.current_question = topic.questions[0].markdown()
+        session.messages.append(ChatMessage("assistant", greeting + session.current_question))
         return session
 
     @property
     def draft(self) -> str:
-        return " ".join(sentence.corrected for sentence in self.sentences)
+        return " ".join(part.corrected for part in self.sentences)
+
+    @property
+    def student_draft(self) -> str:
+        return " ".join(part.original for part in self.sentences)
 
     @property
     def paragraph(self) -> str:
@@ -108,7 +164,8 @@ class LearningSession:
     @property
     def errors(self) -> list[WritingError]:
         result, seen = [], set()
-        candidates = [error for sentence in self.sentences for error in sentence.errors]
+        candidates = [error for message in self.messages for error in message.errors]
+        candidates += [error for part in self.sentences for error in part.errors]
         if self.final_response:
             candidates += self.final_response.errors
         for error in candidates:
@@ -119,51 +176,75 @@ class LearningSession:
         return result
 
 
+def upgrade_session(session: LearningSession) -> LearningSession:
+    """Giữ bản nháp phiên cũ khi cập nhật mã, bổ sung trường mới chưa có."""
+    for item in fields(LearningSession):
+        if item.name not in vars(session):
+            if item.default_factory is not MISSING:
+                setattr(session, item.name, item.default_factory())
+            elif item.default is not MISSING:
+                setattr(session, item.name, deepcopy(item.default))
+    if not session.current_question:
+        session.current_question = DEVELOP_QUESTION if session.sentences else TOPIC_BY_ID[session.topic_id].questions[0].markdown()
+    return session
+
+
 class ResponseContractError(ValueError):
     pass
 
 
 def submission_hint(session: LearningSession, text: str) -> str | None:
-    if session.stage == Stage.SUMMARY:
-        return "Phiên học đã hoàn tất. Bạn có thể tải phiếu tổng kết hoặc bắt đầu phiên mới."
-    if session.stage in {Stage.IDEAS, Stage.SENTENCES} and sentence_count(text) > 1:
-        return "Mình cùng sửa **một câu mỗi lượt** nhé. Hãy gửi một câu tiếng Hàn trước."
-    if session.stage == Stage.ASSEMBLY and contains_hangul(text):
-        if sentence_count(text) < 4:
-            return ("Hãy gửi lại **toàn bộ đoạn văn có đủ 4 câu**, có dấu kết thúc câu (. ? !) "
-                    "hoặc xuống dòng giữa các câu. " + assembly_guidance(session))
-        if not CONNECTOR.search(text):
-            return "Đoạn văn cần ít nhất một từ nối **그리고, 그래서, 그런데 hoặc 하지만**. Chọn từ phù hợp với ý của bạn rồi gửi lại nhé."
+    if is_final_request(text) and not contains_hangul(submission_text(session, text)):
+        return "Bạn hãy gửi phần viết tiếng Hàn của mình trước nhé. Mình sẽ giúp phát triển ý rồi cùng hoàn thiện bài."
     return None
+
+
+def apply_control_request(session: LearningSession, text: str) -> LearningSession | None:
+    """Điều hướng do học sinh chủ động, không gọi AI cho yêu cầu thuần túy."""
+    intent, body = split_submission(text)
+    hint = submission_hint(session, text)
+    if hint:
+        content = hint
+    elif body or intent not in {"compose", "develop"}:
+        return None
+    elif intent == "compose":
+        content = assembly_guidance(session) if session.sentences else "Mình cần một phần nháp tiếng Hàn của bạn trước. Bạn muốn bắt đầu bằng ý nào?"
+    else:
+        content = "Mình tiếp tục phát triển bài theo ý của bạn nhé. " + DEVELOP_QUESTION
+    updated = deepcopy(session)
+    if intent == "compose" and session.sentences:
+        updated.stage = Stage.ASSEMBLY
+    elif intent == "develop":
+        updated.stage = Stage.SENTENCES if session.sentences else Stage.IDEAS
+    updated.messages.extend([ChatMessage("user", text), ChatMessage("assistant", content)])
+    return updated
 
 
 def validate_response(session: LearningSession, text: str, response: TutorResponse) -> None:
     if not response.reply_markdown.strip():
         raise ResponseContractError("Phản hồi hội thoại bị rỗng.")
+    if not is_final_request(text) and (response.scores or response.reference_paragraph.strip()):
+        raise ResponseContractError("Chưa có yêu cầu chấm bài từ học sinh.")
     if not response.accepted:
         return
-    if session.stage == Stage.SUMMARY:
-        raise ResponseContractError("Phiên học đã hoàn tất.")
-    if not contains_hangul(text) or not contains_hangul(response.corrected_sentence):
-        raise ResponseContractError("Bài được nhận nhưng không có câu tiếng Hàn hợp lệ.")
+    source = submission_text(session, text)
+    if not contains_hangul(source) or not contains_hangul(response.corrected_sentence):
+        raise ResponseContractError("Bài được nhận nhưng chưa có phần viết tiếng Hàn.")
     if not response.strengths:
         raise ResponseContractError("Thiếu nhận xét ưu điểm của bài viết.")
     if not response.vocab_expansion and not response.synonyms_antonyms:
         raise ResponseContractError("Thiếu kiến thức mở rộng cho bài viết.")
-    if session.stage in {Stage.IDEAS, Stage.SENTENCES}:
-        if sentence_count(text) != 1 or sentence_count(response.corrected_sentence) != 1:
-            raise ResponseContractError("Lượt luyện câu phải có đúng một câu.")
-    if session.stage == Stage.ASSEMBLY:
-        if submission_hint(session, text):
-            raise ResponseContractError("Đoạn văn chưa đáp ứng bước ghép đoạn.")
+    if response.draft_action == "replace_last" and not session.sentences:
+        raise ResponseContractError("Chưa có phần viết trước để thay thế.")
+    if is_final_request(text):
         if {score.criterion for score in response.scores} != set(CRITERIA) or len(response.scores) != 4:
             raise ResponseContractError("Chưa đủ bốn tiêu chí chấm điểm.")
         if not contains_hangul(response.reference_paragraph):
-            raise ResponseContractError("Thiếu đoạn tham khảo tiếng Hàn.")
+            raise ResponseContractError("Thiếu bài tham khảo tiếng Hàn.")
 
 
 def _merge_by(items, additions, attribute):
-    positions = {getattr(item, attribute): i for i, item in enumerate(items)}
+    positions = {getattr(item, attribute): index for index, item in enumerate(items)}
     for item in additions:
         identity = getattr(item, attribute)
         if identity in positions:
@@ -174,42 +255,52 @@ def _merge_by(items, additions, attribute):
 
 
 def apply_response(session: LearningSession, text: str, response: TutorResponse) -> LearningSession:
-    """Trả session mới sau khi kiểm tra xong; lỗi không gây cập nhật nửa chừng."""
+    """Cập nhật nguyên tử; số câu không quyết định bước, AI không được tự chấm bài."""
     validate_response(session, text, response)
     updated = deepcopy(session)
     updated.messages.append(ChatMessage("user", text))
-    content = response.reply_markdown.strip()
-    diff = ""
+    source = submission_text(session, text)
+    intent, _ = split_submission(text)
+    content, diff = response.reply_markdown.strip(), ""
     if response.accepted:
-        # Sinh lại diff từ hai chuỗi thật, tránh HTML/diff bịa của mô hình.
-        diff = make_diff(text, response.corrected_sentence.strip())
-        if session.stage in {Stage.IDEAS, Stage.SENTENCES}:
-            updated.sentences.append(SentenceRecord(text, response.corrected_sentence.strip(), response.errors))
-            updated.stage = Stage.ASSEMBLY if len(updated.sentences) == 4 else Stage.SENTENCES
-        elif session.stage == Stage.ASSEMBLY:
-            updated.final_original = text
-            updated.final_response = response
+        corrected = response.corrected_sentence.strip()
+        diff = make_diff(source, corrected)
+        record = SentenceRecord(source, corrected, response.errors)
+        action = "replace_all" if intent in {"finalize", "compose", "revise"} else response.draft_action
+        if action == "replace_all":
+            updated.sentences = [record]
+        elif action == "replace_last":
+            updated.sentences[-1] = record
+        else:
+            updated.sentences.append(record)
+        if is_final_request(text):
+            updated.final_original, updated.final_response = source, response
             updated.stage = Stage.SUMMARY
-
+        else:
+            updated.final_original, updated.final_response = "", None
+            updated.stage = Stage.ASSEMBLY if intent == "compose" or (session.stage == Stage.ASSEMBLY and action == "replace_all") else Stage.SENTENCES
         for grammar in TOPIC_BY_ID[session.topic_id].grammars(session.level):
-            if (grammar.label in response.matched_grammars
-                    and re.search(grammar.pattern, text)
-                    and re.search(grammar.pattern, response.corrected_sentence)):
+            if (grammar.label in response.matched_grammars and re.search(grammar.pattern, source)
+                    and re.search(grammar.pattern, corrected)):
                 updated.matched_grammars.add(grammar.label)
         for strength in response.strengths:
-            entry = f'“{text}” — {strength}'
+            quote = source if len(source) <= 240 else source[:237] + "…"
+            entry = f'“{quote}” — {strength}'
             if entry not in updated.strengths:
                 updated.strengths.append(entry)
-
     _merge_by(updated.vocabulary, response.vocab_expansion, "word")
     _merge_by(updated.relations, response.synonyms_antonyms, "original_word")
-
-    if updated.stage in {Stage.IDEAS, Stage.SENTENCES}:
-        content += "\n\n" + TOPIC_BY_ID[session.topic_id].questions[len(updated.sentences)].markdown()
-    elif updated.stage == Stage.ASSEMBLY:
-        content += "\n\n" + assembly_guidance(updated)
-    elif updated.stage == Stage.SUMMARY:
-        content += "\n\nBạn đã hoàn thành bài viết! Xem điểm và bản tham khảo trong **Bản nháp & Checklist**, " \
-                   "rồi tải phiếu để ôn lại nhé. 수고했어요!"
+    learner_text = "\n".join(message.content for message in updated.messages if message.role == "user") + "\n" + updated.student_draft
+    grounded = [item for item in response.outline if item.source_quote.strip() and item.source_quote.strip() in learner_text]
+    if grounded or not response.outline:
+        updated.outline = grounded
+    updated.ready_to_compose, updated.readiness_reason = response.ready_to_compose, response.readiness_reason.strip()
+    if updated.stage == Stage.SUMMARY and is_final_request(text) and response.accepted:
+        content += "\n\nBạn có thể xem điểm, bài tham khảo và tải phiếu bên phải. Nếu muốn sửa hoặc viết thêm, cứ gửi ý tiếp theo nhé."
+    else:
+        updated.current_question = response.next_question.strip() or DEVELOP_QUESTION
+        content += "\n\n" + updated.current_question
+        if response.ready_to_compose and updated.stage != Stage.ASSEMBLY:
+            content += "\n\nKhi muốn sắp xếp bản nháp, bạn có thể gõ **ghép bài**; nếu còn ý, mình tiếp tục viết cùng bạn."
     updated.messages.append(ChatMessage("assistant", content, diff, response.errors))
     return updated

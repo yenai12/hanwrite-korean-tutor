@@ -8,7 +8,7 @@ from streamlit.testing.v1 import AppTest
 
 from gemini_service import TutorServiceError
 from exporter import export_session
-from workflow import Stage
+from workflow import Stage, WRITING_TYPES, is_final_request, submission_text
 from test_workflow import PARAGRAPH, SENTENCES, feedback
 
 
@@ -51,22 +51,59 @@ class AppTests(unittest.TestCase):
     def test_all_four_steps_and_download_widget(self):
         app = self.open_app()
         with patch("gemini_service.get_tutor_response", side_effect=lambda session, text, key, model:
-                   feedback(text, final=session.stage == Stage.ASSEMBLY)) as provider:
+                   feedback(submission_text(session, text), final=is_final_request(text))) as provider:
             for index, text in enumerate(SENTENCES, 1):
                 app.chat_input[0].set_value(text).run()
                 self.assertFalse(app.exception)
                 self.assertEqual(len(app.session_state.lesson.sentences), index)
+            self.assertEqual(app.session_state.lesson.stage, Stage.SENTENCES)
+            calls = provider.call_count
+            app.chat_input[0].set_value("ghép bài").run()
+            self.assertEqual(provider.call_count, calls)
             self.assertEqual(app.session_state.lesson.stage, Stage.ASSEMBLY)
-            app.chat_input[0].set_value(PARAGRAPH).run()
+            app.chat_input[0].set_value("Chấm bài:\n" + PARAGRAPH).run()
             self.assertEqual({call.args[2] for call in provider.call_args_list}, {"server-only-test-secret"})
         self.assertFalse(app.exception)
         self.assertEqual(app.session_state.lesson.stage, Stage.SUMMARY)
-        self.assertTrue(app.chat_input[0].disabled)
+        self.assertFalse(app.chat_input[0].disabled)
         self.assertEqual(len(app.get("download_button")), 1)
         self.assertEqual(app.metric[0].value, "80/100")
         with ZipFile(BytesIO(export_session(app.session_state.lesson))) as document:
             for member in document.namelist():
                 self.assertNotIn(b"server-only-test-secret", document.read(member))
+
+    def test_essay_choice_and_long_draft_remain_editable_after_grading(self):
+        app = self.open_app()
+        old_id = app.session_state.lesson.id
+        app.selectbox("selected_writing_type").set_value(WRITING_TYPES[1]).run()
+        self.assertNotEqual(app.session_state.lesson.id, old_id)
+        essay = "\n\n".join(SENTENCES * 2)
+        question = "Bạn muốn nhấn mạnh điều gì ở đoạn kết?"
+        with patch("gemini_service.get_tutor_response", side_effect=lambda session, text, key, model:
+                   feedback(submission_text(session, text), final=is_final_request(text), next_question=question)):
+            app.chat_input[0].set_value(essay).run()
+            self.assertFalse(app.exception)
+            self.assertEqual(app.session_state.lesson.paragraph, essay)
+            self.assertEqual(app.session_state.lesson.current_question, question)
+            self.assertEqual(app.session_state.lesson.stage, Stage.SENTENCES)
+            self.assertTrue(any("8 câu" in item.value for item in app.markdown))
+            app.chat_input[0].set_value("chấm bài").run()
+            self.assertEqual(app.session_state.lesson.final_original, essay)
+            self.assertEqual(app.metric[0].value, "80/100")
+            app.chat_input[0].set_value("Bản mới:\n" + SENTENCES[0]).run()
+            self.assertFalse(app.exception)
+            self.assertIsNone(app.session_state.lesson.final_response)
+            self.assertEqual(app.session_state.lesson.student_draft, SENTENCES[0])
+            self.assertEqual(len(app.metric), 0)
+
+    def test_empty_grading_request_is_guided_locally_without_calling_api(self):
+        app = self.open_app()
+        with patch("gemini_service.get_tutor_response") as provider:
+            app.chat_input[0].set_value("chấm bài").run()
+            provider.assert_not_called()
+        self.assertFalse(app.exception)
+        self.assertFalse(app.session_state.lesson.sentences)
+        self.assertEqual(app.session_state.lesson.stage, Stage.IDEAS)
 
     def test_api_failure_retains_user_text_and_draft(self):
         app = self.open_app()

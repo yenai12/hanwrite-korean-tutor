@@ -2,6 +2,7 @@
 
 from datetime import datetime
 from io import BytesIO
+import re
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from docx import Document
@@ -10,7 +11,7 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Inches, Pt, RGBColor
 
-from rendering import character_counts
+from rendering import character_counts, sentence_count
 from topics import TOPIC_BY_ID
 from workflow import LearningSession
 
@@ -82,9 +83,15 @@ def _table(doc, headers, rows, widths):
     return table
 
 
+def _writing(doc, text):
+    """Giữ các đoạn thực trong Word thay vì dồn cả bài vào một paragraph."""
+    for paragraph in re.split(r"\n\s*\n", text.strip()):
+        doc.add_paragraph(paragraph)
+
+
 def export_session(session: LearningSession) -> bytes:
     if not session.sentences:
-        raise ValueError("Cần ít nhất một câu đã được sửa để xuất phiếu.")
+        raise ValueError("Cần có phần viết đã được nhận xét để xuất phiếu.")
     topic = TOPIC_BY_ID[session.topic_id]
     doc = Document()
     section = doc.sections[0]
@@ -119,8 +126,9 @@ def export_session(session: LearningSession) -> bytes:
         doc.add_paragraph(f"Giáo trình: Bài {topic.unit_number} — {topic.unit_name} ({topic.korean})")
         doc.add_paragraph(f"Tiểu bài {topic.lesson_number}: {topic.lesson_title}")
     doc.add_paragraph(f"Trình độ: {session.level} (TOPIK I). Ngày học: {today:%d/%m/%Y}.")
-    doc.add_paragraph("Đã tổng kết đoạn văn." if session.final_response else
-                      f"Phiếu tạm thời: đã luyện {len(session.sentences)}/4 câu. Chưa chấm đoạn văn.")
+    doc.add_paragraph(f"Dạng bài: {session.writing_type}.")
+    doc.add_paragraph("Đã đánh giá bản viết hiện tại; học sinh có thể tiếp tục chỉnh sửa." if session.final_response else
+                      f"Phiếu tạm thời: bản nháp có khoảng {sentence_count(session.paragraph)} câu. Chưa chấm bài.")
     if topic.unit_number is not None:
         doc.add_heading("Mục tiêu bài học", 1)
         for index, goal in enumerate(topic.learning_goals):
@@ -129,16 +137,21 @@ def export_session(session: LearningSession) -> bytes:
                 doc.add_paragraph(topic.learning_goals_ko[index])
 
     doc.add_heading("Bài viết của học sinh", 1)
-    original = session.final_original or " ".join(item.original for item in session.sentences)
-    doc.add_paragraph(original)
+    original = session.final_original or session.student_draft
+    _writing(doc, original)
     doc.add_heading("Bản đã sửa", 1)
-    doc.add_paragraph(session.paragraph)
+    _writing(doc, session.paragraph)
     with_spaces, without_spaces = character_counts(session.paragraph)
     doc.add_paragraph(f"Ký tự bản đã sửa: {with_spaces} có khoảng trắng; {without_spaces} không có khoảng trắng.")
 
     doc.add_heading("Bản tham khảo tự nhiên hơn", 1)
-    doc.add_paragraph(session.final_response.reference_paragraph if session.final_response else
-                      "Chưa có bản tham khảo. Hoàn thành bước ghép đoạn để nhận bản tham khảo ở đúng trình độ.")
+    _writing(doc, session.final_response.reference_paragraph if session.final_response else
+             "Chưa có bản tham khảo. Yêu cầu chấm bài khi bạn muốn nhận đánh giá và bản tham khảo đúng trình độ.")
+
+    if session.outline:
+        doc.add_heading("Mạch ý của học sinh", 1)
+        for item in session.outline:
+            doc.add_paragraph(f"{item.heading}: {item.idea}", style="List Bullet")
 
     if session.final_response:
         doc.add_heading("Đánh giá bài viết", 1)
@@ -185,7 +198,7 @@ def export_session(session: LearningSession) -> bytes:
         doc.add_paragraph("Chưa có cặp từ phù hợp được ghi nhận.")
 
     footer = section.footer.paragraphs[0]
-    footer.text = "Hanwrite — Luyện viết từng câu"
+    footer.text = "Hanwrite — Từ ý tưởng đến bài viết"
     alignment_tab = OxmlElement("w:ptab")
     for attribute, value in (("alignment", "right"), ("relativeTo", "margin"), ("leader", "none")):
         alignment_tab.set(qn("w:" + attribute), value)

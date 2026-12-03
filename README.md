@@ -1,6 +1,6 @@
 # Hanwrite — Gia sư luyện viết tiếng Hàn
 
-Ứng dụng Python/Streamlit bằng tiếng Việt, dành cho người học Sơ cấp 1–2 (TOPIK I). Viết bốn câu, nhận góp ý từng câu, tự ghép đoạn rồi nhận tổng kết và tải phiếu Word. Đây là hoạt động luyện viết cho người học TOPIK I, không mô phỏng phần thi viết chính thức của TOPIK I.
+Ứng dụng Python/Streamlit bằng tiếng Việt, dành cho người học Sơ cấp 1–2 (TOPIK I). Gia sư giúp phát triển đoạn văn hoặc bài văn nhiều đoạn theo mạch tư duy của học sinh, từ ý tưởng đến bài hoàn chỉnh, không đặt định mức số câu. Học sinh nhận góp ý, chủ động yêu cầu đánh giá và tải phiếu Word. Đây là hoạt động luyện viết cho người học TOPIK I, không mô phỏng phần thi viết chính thức của TOPIK I.
 
 ## Cài đặt và chạy
 
@@ -45,11 +45,12 @@ Tham khảo: [Google: Gemini 3.8 Flash](https://aistudio.google.com/docs/models/
 ## Cách sử dụng
 
 1. Chọn trình độ và **chủ đề bài viết**. Có 5 chủ đề tự do và 7 bài giáo trình từ bài 3 đến bài 9. Với bài giáo trình, chọn thêm **Tiểu bài 1 hoặc 2** để xem đúng mục tiêu, mẫu ngữ pháp và bốn từ khởi động.
-2. Đọc câu hỏi đầu tiên, gõ **một câu tiếng Hàn mỗi lượt**. Có thể hỏi bằng tiếng Việt để xin ý tưởng.
-3. Sau bốn câu đã nhận, tự ghép lại thành đoạn có đủ bốn câu, dùng ít nhất một từ nối `그리고`, `그래서`, `그런데` hoặc `하지만`, rồi gửi toàn bộ đoạn. Có thể giữ câu hỏi, lời đề nghị hoặc mệnh lệnh nếu phù hợp tiểu bài; kết thúc câu bằng dấu `.`, `?`, `!` hoặc xuống dòng.
-4. Xem điểm bốn tiêu chí, bản sửa và bản tham khảo. Tải `.docx` ở cột phải. Có thể tải phiếu tạm thời ngay sau câu đầu tiên; phiếu tạm không có điểm hay bản tham khảo giả.
+2. Chọn **Dạng bài: Đoạn văn hoặc Bài văn nhiều đoạn**. Có thể chia sẻ ý tưởng bằng tiếng Việt, viết từng ý, nhiều câu hoặc gửi cả bản nháp. Câu hỏi tiếp theo dựa trên nội dung học sinh vừa chia sẻ, không theo danh sách cố định. Mục **Mạch ý của bạn** lưu dàn ý từ các ý học sinh thực sự nêu.
+3. Tiếp tục phát triển ý, ví dụ, lý do, cảm nhận và cách kết bài phù hợp. Gõ **ghép bài** khi muốn sắp xếp, **viết tiếp** để bổ sung. Không bắt buộc số câu hay từ nối; gia sư góp ý về ý chính, chi tiết hỗ trợ và mạch lạc. Có thể giữ câu hỏi, đề nghị hoặc mệnh lệnh theo tiểu bài.
+4. Gõ **chấm bài** để đánh giá bản gốc hiện tại, hoặc **Chấm bài:** kèm toàn bộ bài mới. Xem điểm bốn tiêu chí, bản sửa và bài tham khảo đúng trình độ. Vẫn được chỉnh sửa sau đó; đánh giá cũ được bỏ khi bản viết thay đổi để có thể chấm lại.
+5. Khi gửi bản thay toàn bài, bắt đầu bằng **Bản mới:** hoặc **Sửa toàn bài:** để tránh nối lặp bản cũ. Giữ dòng trống giữa các đoạn; ngắt đoạn được lưu trong bản nháp và Word. Tải `.docx` ở cột phải, kể cả phiếu tạm trước khi chấm (không có điểm/bài tham khảo giả).
 
-Đổi chủ đề, đổi tiểu bài, đổi trình độ hoặc bấm **Bắt đầu lại phiên học mới** sẽ xóa nội dung phiên hiện tại. Bài học giữ trong `st.session_state`, không có cơ sở dữ liệu. Tải Word để giữ bài trước khi đóng hoặc làm mới phiên. Nội dung bài gửi tới Google Gemini khi học sinh nhắn; các lượt gọi sử dụng khóa và hạn mức của chủ ứng dụng.
+Đổi chủ đề, tiểu bài, trình độ, dạng bài hoặc bấm **Bắt đầu lại phiên học mới** sẽ xóa nội dung phiên hiện tại. Bài học giữ trong `st.session_state`, không có cơ sở dữ liệu. Tải Word để giữ bài trước khi đóng hoặc làm mới phiên. Nội dung bài gửi tới Google Gemini khi học sinh nhắn; các lượt gọi sử dụng khóa và hạn mức của chủ ứng dụng. Lệnh điều hướng thuần túy như ghép bài/viết tiếp được xử lý tại ứng dụng.
 
 ## Triển khai từ GitHub
 
@@ -85,7 +86,7 @@ Nếu `gemini-3.8-flash` trả `404`, ứng dụng giữ đúng lựa chọn và
 
 ## Chủ đề theo giáo trình
 
-Mỗi bài có hai tiểu bài riêng với bốn câu hỏi luyện viết, bốn từ vựng khởi động và checklist ngữ pháp đúng phạm vi. Tiêu đề và mục tiêu gốc tiếng Hàn được giữ lại; mục tiêu có bản dịch tiếng Việt. Các mẫu có ký hiệu ¹/² được phân biệt theo cách dùng trong từng tiểu bài.
+Mỗi bài có hai tiểu bài riêng với bốn câu hỏi gợi ý ban đầu, bốn từ vựng khởi động và checklist ngữ pháp đúng phạm vi. Câu hỏi là nguồn gợi ý khi bí ý, không phải giới hạn số lượt hoặc số ý của bài. Tiêu đề và mục tiêu gốc tiếng Hàn được giữ lại; mục tiêu có bản dịch tiếng Việt. Các mẫu có ký hiệu ¹/² được phân biệt theo cách dùng trong từng tiểu bài.
 
 | Bài | Chủ đề | Tiểu bài 1 | Tiểu bài 2 |
 | --- | --- | --- | --- |
@@ -122,8 +123,8 @@ tests/                  Kiểm thử state machine, SDK, UI và xuất Word
 
 ## Quy tắc triển khai
 
-- Python sở hữu trạng thái: AI không thể dùng `next_stage` để bỏ qua bốn lượt viết. Đoạn cuối phải đủ bốn câu, có từ nối và được AI xác nhận bám đủ ý trước khi chấm.
-- Tám trường JSON được yêu cầu luôn có trong `TutorResponse`. Bốn trường bổ sung `accepted`, `errors`, `scores`, `reference_paragraph` giúp lưu lỗi, chấm điểm và xuất phiếu có cấu trúc.
+- Python sở hữu trạng thái: số câu không quyết định giai đoạn; `next_stage` không tự chuyển sang ghép/chấm bài. Học sinh chủ động yêu cầu ghép bài hoặc chấm bài và có thể quay lại phát triển bài sau khi tổng kết.
+- `TutorResponse` có các trường phản hồi, lỗi, ngữ pháp, từ vựng và điểm có cấu trúc. `next_question`, `outline`, `ready_to_compose`, `readiness_reason` hỗ trợ phát triển ý; `draft_action` phân biệt thêm ý, sửa phần cuối và thay toàn bài. Mỗi ý trong dàn ý cần trích dẫn có thật từ lời/bài học sinh; ứng dụng loại bỏ ý không có căn cứ này.
 - Mỗi tiêu chí chấm `0–25`, tổng `100`. Chấm bài gốc học sinh gửi; lưu riêng bản gốc, bản đã sửa và đoạn tham khảo.
 - Checklist cần cả xác nhận của AI về cách dùng đúng và bằng chứng dạng ngữ pháp trong câu gốc lẫn câu sửa. Không tính cấu trúc do gia sư tự thêm.
 - Diff được tính lại từ câu gốc/câu sửa và escape HTML; lớp hiển thị chỉ nhận `del`, `ins`, `br`, loại bỏ mọi thuộc tính và thẻ khác.
@@ -142,6 +143,6 @@ Không cần API Key thật, không gọi dịch vụ có tính phí:
 .\.venv\Scripts\python.exe -X utf8 -m unittest discover -s tests -v
 ```
 
-Kiểm thử HTTP giả lập đi qua **SDK Google GenAI thật**, xác nhận schema và parse JSON; kiểm thử giao diện dùng `streamlit.testing.v1.AppTest` để đi đủ bốn bước, tải phiếu, reset và khôi phục sau lỗi. Kiểm thử Word mở lại file với `python-docx`, đối chiếu dữ liệu và font OOXML. Chất lượng câu trả lời thực tế cần kiểm tra thêm với khóa Gemini của bạn.
+Kiểm thử HTTP giả lập đi qua **SDK Google GenAI thật**, xác nhận schema và parse JSON; kiểm thử giao diện dùng `streamlit.testing.v1.AppTest` để đi qua luồng viết, tải phiếu, reset và khôi phục sau lỗi. Kiểm thử viết mở gồm hơn bốn lượt, nhiều câu/đoạn trong một lượt, câu hỏi theo ý học sinh, dàn ý có căn cứ, ghép bài sớm, chấm theo yêu cầu và sửa sau khi chấm. Kiểm thử Word mở lại file với `python-docx`, đối chiếu dữ liệu, ngắt đoạn và font OOXML. Chất lượng câu trả lời thực tế cần kiểm tra thêm với khóa Gemini của bạn.
 
 Bộ kiểm thử bao gồm toàn bộ 14 tiểu bài, 28 ngữ cảnh theo hai trình độ và cơ chế khóa riêng trên máy chủ: không có ô nhập khóa, không lưu khóa trong phiên học/Word, không cho khóa cũ trong phiên ghi đè khóa chủ ứng dụng, và không lộ khóa qua thông báo lỗi. Các nguồn `.env`, biến môi trường và Streamlit Secrets đều có kiểm thử. Bố cục hai cột đã được kiểm tra trên trình duyệt ở màn hình rộng, màn hình hẹp; bộ chọn bài 3 và tiểu bài 1 đã được xác nhận trực tiếp trên trình duyệt, toàn bộ 14 tiểu bài được kiểm tra bằng AppTest. Môi trường hiện tại không có LibreOffice để render phiếu Word thành từng trang, nên bố cục phân trang của `.docx` chưa được kiểm tra trực quan.
