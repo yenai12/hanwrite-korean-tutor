@@ -194,10 +194,18 @@ class CurriculumIntegrationTests(unittest.TestCase):
 
 
 class CurriculumAppTests(unittest.TestCase):
+    def setUp(self):
+        environment = patch.dict("os.environ", {"GEMINI_API_KEY": "owner-curriculum-test-key", "GOOGLE_API_KEY": ""})
+        environment.start()
+        self.addCleanup(environment.stop)
+        local_config = patch("settings.dotenv_values", return_value={})
+        local_config.start()
+        self.addCleanup(local_config.stop)
+
     def open_app(self):
         app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=25).run()
         self.assertFalse(app.exception)
-        app.text_input("gemini_api_key").set_value("not-a-real-key").run()
+        self.assertEqual(len(app.text_input), 0)
         return app
 
     def test_switching_group_lesson_and_level_resets_progress_and_keeps_key(self):
@@ -219,7 +227,8 @@ class CurriculumAppTests(unittest.TestCase):
         self.assertEqual(app.session_state.lesson.topic_id, "unit03_lesson2")
         self.assertEqual(app.session_state.lesson.level, LEVELS[1])
         self.assertNotEqual(app.session_state.lesson.id, previous_id)
-        self.assertEqual(app.text_input("gemini_api_key").value, "not-a-real-key")
+        self.assertFalse(app.chat_input[0].disabled)
+        self.assertNotIn("gemini_api_key", app.session_state)
         app.selectbox("selected_topic_group").set_value("unit09").run()
         self.assertEqual(app.session_state.lesson.topic_id, "unit09_lesson1")
         self.assertFalse(app.exception)

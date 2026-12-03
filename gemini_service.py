@@ -30,9 +30,9 @@ def validate_beginner_output(response: TutorResponse) -> None:
 
 def get_tutor_response(session: LearningSession, text: str, api_key: str, model: str) -> TutorResponse:
     if not api_key.strip():
-        raise TutorServiceError("Bạn hãy nhập Gemini API Key trong thanh bên để bắt đầu viết.")
+        raise TutorServiceError("Gia sư chưa sẵn sàng. Vui lòng thử lại sau.")
     if not model.strip():
-        raise TutorServiceError("Tên mô hình đang trống. Hãy kiểm tra GEMINI_MODEL trong .env.")
+        raise TutorServiceError("Gia sư chưa sẵn sàng. Vui lòng thử lại sau.")
     try:
         # Tường minh chọn HTTPX để việc bắt lỗi mạng nhất quán cả SDK 1.x–3.x.
         # Dùng context manager để đóng kết nối sau mỗi lượt, không cache key toàn cục.
@@ -69,13 +69,13 @@ def get_tutor_response(session: LearningSession, text: str, api_key: str, model:
     except errors.APIError as exc:
         code = exc.code
         if code in {401, 403}:
-            message = "API Key chưa hợp lệ hoặc chưa được cấp quyền cho mô hình. Hãy kiểm tra khóa trong thanh bên."
+            message = "Gia sư tạm thời chưa sẵn sàng. Vui lòng thử lại sau."
         elif code == 429:
-            message = "Gemini đang giới hạn lượt gọi hoặc tài khoản đã hết hạn mức. Hãy chờ một lúc hoặc kiểm tra hạn mức API."
+            message = "Gia sư đã đạt hạn mức phục vụ tạm thời. Bạn hãy chờ một lúc rồi thử lại."
         elif code == 404:
-            message = "Không tìm thấy mô hình. Hãy kiểm tra GEMINI_MODEL trong .env và quyền truy cập của API Key."
+            message = "Gia sư tạm thời chưa sẵn sàng. Vui lòng thử lại sau."
         elif code == 400:
-            message = "Gemini từ chối yêu cầu. Hãy kiểm tra API Key và mô hình có hỗ trợ Structured Output."
+            message = "Gia sư tạm thời chưa xử lý được bài viết. Vui lòng thử lại sau."
         else:
             message = "Dịch vụ Gemini tạm thời chưa phản hồi. Bài đã lưu vẫn còn; hãy thử lại sau."
         raise TutorServiceError(message) from None

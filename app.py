@@ -1,15 +1,14 @@
 """Chạy: streamlit run app.py"""
 
-import os
 from html import escape
 from pathlib import Path
 
 import streamlit as st
-from dotenv import dotenv_values
 
 from exporter import export_session
 from gemini_service import TutorServiceError, get_tutor_response
 from rendering import character_counts, sanitize_diff
+from settings import ServerSettings, load_server_settings
 from topics import LEVELS, TOPIC_BY_ID, TOPIC_GROUPS
 from workflow import ChatMessage, LearningSession, STAGE_NAMES, Stage, apply_response, submission_hint
 
@@ -17,24 +16,10 @@ BASE_DIR = Path(__file__).resolve().parent
 
 
 def sidebar():
-    config = dotenv_values(BASE_DIR / ".env")
-    default_key = (config.get("GEMINI_API_KEY") or os.getenv("GEMINI_API_KEY")
-                   or os.getenv("GOOGLE_API_KEY") or "")
-    model = config.get("GEMINI_MODEL") or os.getenv("GEMINI_MODEL") or "gemini-2.5-flash"
     with st.sidebar:
         st.markdown('<div class="brand"><div class="brand-mark">한</div><div><div class="brand-name">hanwrite</div>'
                     '<div class="brand-sub">Từng câu nhỏ, tiến bộ lớn</div></div></div>', unsafe_allow_html=True)
         st.caption("GIA SƯ LUYỆN VIẾT TIẾNG HÀN")
-        entered_key = st.text_input("Gemini API Key", value="", type="password", key="gemini_api_key",
-                                   placeholder="Dán API Key của bạn",
-                                   help="Dùng khóa đã cấu hình trên máy chủ nếu có. Khóa bạn nhập chỉ giữ trong phiên hiện tại.")
-        api_key = entered_key.strip() or default_key
-        if entered_key.strip():
-            st.caption("Đã nhập khóa cho phiên này.")
-        elif default_key:
-            st.caption("Ứng dụng đã có khóa được cấu hình. Bạn có thể bắt đầu trò chuyện.")
-        else:
-            st.caption("Thêm khóa để trò chuyện với gia sư.")
         st.divider()
         st.markdown("### Buổi học của bạn")
         level = st.selectbox("Trình độ", LEVELS, key="selected_level")
@@ -82,8 +67,7 @@ def sidebar():
         with st.expander("Cách học cùng hanwrite"):
             st.write("Chọn chủ đề; với bài 3–9, chọn thêm tiểu bài. Viết một câu mỗi lượt, đọc góp ý và theo dõi bản nháp. Sau 4 câu, tự ghép đoạn và gửi lại để nhận tổng kết.")
             st.caption("Đây là hoạt động luyện viết dành cho người học TOPIK I; không phải phần thi viết chính thức của TOPIK I.")
-            st.caption(f"Mô hình: {model}")
-    return api_key, model, topic, level, reset
+    return topic, level, reset
 
 
 def render_header(session):
@@ -120,7 +104,7 @@ def render_message(message):
             st.caption(f"{error.category} · {error.original} → {error.correction}: {error.explanation}")
 
 
-def render_chat(session, api_key, model):
+def render_chat(session, settings: ServerSettings):
     topic = TOPIC_BY_ID[session.topic_id]
     st.markdown('<div class="workspace-heading"><div><h2>Trò chuyện cùng gia sư</h2>'
                 f'<p>{escape(topic.name)} · {escape(session.level)}</p></div><span class="pill">Cùng bạn từng câu</span></div>', unsafe_allow_html=True)
@@ -133,9 +117,9 @@ def render_chat(session, api_key, model):
                        "Gõ đoạn văn đã ghép của bạn…" if session.stage == Stage.ASSEMBLY else
                        "Gõ một câu tiếng Hàn hoặc hỏi gia sư…")
         submitted = st.chat_input(placeholder, key=f"chat_input_{session.id}", max_chars=2000,
-                                  disabled=not bool(api_key.strip()) or completed)
-    if not api_key.strip():
-        st.info("Nhập Gemini API Key trong thanh bên để bắt đầu. Câu hỏi đầu tiên đã sẵn sàng ở trên.")
+                                  disabled=not bool(settings.api_key) or completed)
+    if not settings.api_key:
+        st.info("Gia sư chưa sẵn sàng. Bạn vẫn có thể xem và chọn bài học; vui lòng quay lại sau.")
     elif completed:
         st.caption("Bạn đã hoàn thành buổi học. Phiếu tổng kết đang sẵn sàng ở cột bên phải.")
     else:
@@ -151,7 +135,7 @@ def render_chat(session, api_key, model):
             st.rerun()
         try:
             with st.spinner("Gia sư đang đọc bài của bạn…"):
-                response = get_tutor_response(session, text, api_key, model)
+                response = get_tutor_response(session, text, settings.api_key, settings.model)
                 updated = apply_response(session, text, response)
             st.session_state.lesson = updated
             st.session_state.pop("service_error", None)
@@ -256,7 +240,10 @@ def render_tracker(session):
 def main():
     st.set_page_config(page_title="Hanwrite · Gia sư luyện viết tiếng Hàn", page_icon="🌿", layout="wide")
     st.markdown(f"<style>{(BASE_DIR / 'styles.css').read_text(encoding='utf-8')}</style>", unsafe_allow_html=True)
-    api_key, model, topic, level, reset = sidebar()
+    # Xóa dữ liệu của ô nhập khóa ở phiên bản cũ nếu người dùng còn giữ phiên mở.
+    st.session_state.pop("gemini_api_key", None)
+    settings = load_server_settings(BASE_DIR / ".env", st.secrets)
+    topic, level, reset = sidebar()
     session = st.session_state.get("lesson")
     if session is None or session.topic_id != topic.id or session.level != level or reset:
         session = LearningSession.new(topic.id, level)
@@ -266,7 +253,7 @@ def main():
     render_header(session)
     left, right = st.columns([0.55, 0.45], gap="large")
     with left:
-        render_chat(session, api_key, model)
+        render_chat(session, settings)
     with right:
         render_tracker(session)
     st.markdown('<div class="small-note">한 문장씩, 함께 써요. · Cùng viết, từng câu một.</div>', unsafe_allow_html=True)

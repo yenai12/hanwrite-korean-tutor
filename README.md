@@ -13,7 +13,16 @@ python -m venv .venv
 Copy-Item .env.example .env
 ```
 
-Mở `.env`, điền `GEMINI_API_KEY`. Nếu để trống, nhập khóa trong thanh bên khi mở ứng dụng. `.env` được ưu tiên, sau đó đến biến môi trường `GEMINI_API_KEY`/`GOOGLE_API_KEY`. Khóa trên máy chủ không được điền vào ô nhập hoặc đưa xuống giao diện. Khóa học sinh tự nhập chỉ giữ trong phiên Streamlit, không ghi vào mã nguồn hoặc phiếu Word, và được ưu tiên trong phiên đó.
+Chủ ứng dụng mở `.env`, điền `GEMINI_API_KEY` **một lần trên máy chủ**. Ứng dụng chỉ dùng khóa này, không có ô nhập/xem khóa cho học sinh. Thứ tự đọc cấu hình: `.env`, biến môi trường `GEMINI_API_KEY`/`GOOGLE_API_KEY`, rồi Streamlit Secrets. Khóa không được lưu trong `session_state`, hội thoại hoặc phiếu Word, không đưa xuống giao diện và không commit lên GitHub.
+
+Khi dùng Streamlit Cloud, lưu khóa một lần trong **App settings → Secrets**, ví dụ:
+
+```toml
+GEMINI_API_KEY = "DAN_KHOA_RIENG_CUA_BAN_VAO_DAY"
+GEMINI_MODEL = "gemini-2.5-flash"
+```
+
+Giá trị trong Secrets tiếp tục được dùng khi mở phiên học mới hoặc khởi động lại ứng dụng. Ứng dụng không đặt thời hạn riêng cho khóa; khóa vẫn cần còn hiệu lực và còn hạn mức từ Google. Chỉ chủ ứng dụng cấu hình Secrets; người học vào trang và dùng gia sư trực tiếp. Nếu chưa có khóa, chức năng chat tạm khóa với thông báo chung, không hiển thị cấu hình hay yêu cầu học sinh nhập khóa.
 
 ```powershell
 .\.venv\Scripts\python.exe -m streamlit run app.py
@@ -38,7 +47,7 @@ Trên macOS/Linux: tạo môi trường bằng `python3 -m venv .venv`, sau đó
 3. Sau bốn câu đã nhận, tự ghép lại thành đoạn có đủ bốn câu, dùng ít nhất một từ nối `그리고`, `그래서`, `그런데` hoặc `하지만`, rồi gửi toàn bộ đoạn. Có thể giữ câu hỏi, lời đề nghị hoặc mệnh lệnh nếu phù hợp tiểu bài; kết thúc câu bằng dấu `.`, `?`, `!` hoặc xuống dòng.
 4. Xem điểm bốn tiêu chí, bản sửa và bản tham khảo. Tải `.docx` ở cột phải. Có thể tải phiếu tạm thời ngay sau câu đầu tiên; phiếu tạm không có điểm hay bản tham khảo giả.
 
-Đổi chủ đề, đổi tiểu bài, đổi trình độ hoặc bấm **Bắt đầu lại phiên học mới** sẽ xóa nội dung phiên hiện tại. Bài học giữ trong `st.session_state`, không có cơ sở dữ liệu. Tải Word để giữ bài trước khi đóng hoặc làm mới phiên. Nội dung bài gửi tới Google Gemini khi bạn nhắn; API có thể tính phí theo tài khoản của bạn.
+Đổi chủ đề, đổi tiểu bài, đổi trình độ hoặc bấm **Bắt đầu lại phiên học mới** sẽ xóa nội dung phiên hiện tại. Bài học giữ trong `st.session_state`, không có cơ sở dữ liệu. Tải Word để giữ bài trước khi đóng hoặc làm mới phiên. Nội dung bài gửi tới Google Gemini khi học sinh nhắn; các lượt gọi sử dụng khóa và hạn mức của chủ ứng dụng.
 
 ## Triển khai từ GitHub
 
@@ -47,7 +56,7 @@ Trên macOS/Linux: tạo môi trường bằng `python3 -m venv .venv`, sau đó
 1. Đẩy mã nguồn lên kho GitHub, nhánh `main`. Không đẩy `.env`, `.streamlit/secrets.toml`, `.venv` hoặc `.qa` (đã có quy tắc bỏ qua).
 2. Đăng nhập [Streamlit Community Cloud](https://share.streamlit.io/), chọn **Create app** rồi **Yup, I have an app**.
 3. Chọn kho GitHub của ứng dụng, nhánh `main`, file chạy `app.py`.
-4. Trong **Advanced settings**, chọn **Python 3.12**. Có thể để trống Secrets để học sinh nhập khóa riêng, hoặc điền `GEMINI_API_KEY` và `GEMINI_MODEL` theo `.streamlit/secrets.toml.example`. Các khóa ở cấp gốc của Secrets được Streamlit đưa vào biến môi trường.
+4. Trong **Advanced settings**, chọn **Python 3.12**. Điền `GEMINI_API_KEY` và `GEMINI_MODEL` vào Secrets theo `.streamlit/secrets.toml.example`; không dán khóa thật vào mã nguồn. Có thể cập nhật sau trong **App settings → Secrets**. Học sinh không cần nhập khóa. Các khóa ở cấp gốc của Secrets được Streamlit đưa vào biến môi trường; ứng dụng cũng hỗ trợ đọc trực tiếp `st.secrets`.
 5. Chọn địa chỉ ứng dụng nếu muốn, rồi bấm **Deploy**. Các lần đẩy mã mới lên nhánh `main` sẽ cập nhật ứng dụng.
 
 Quy trình GitHub Actions trong `.github/workflows/tests.yml` tự chạy bộ kiểm thử khi đẩy mã lên `main` hoặc mở pull request.
@@ -76,6 +85,7 @@ Năm chủ đề tự do vẫn có sẵn: Giới thiệu bản thân, Cuối tu�
 
 ```text
 app.py                  Giao diện hai cột 55/45, chat, tabs, cấu hình phiên
+settings.py             Chỉ đọc cấu hình khóa riêng trên máy chủ, không nhận khóa từ UI
 styles.css              Giao diện sáng, tông xanh ngọc, hỗ trợ màn hình nhỏ
 topics.py               5 chủ đề tự do, 7 bài giáo trình với 14 tiểu bài
 prompts.py              Khóa Sơ cấp, hướng dẫn sư phạm, ngữ cảnh hội thoại
@@ -99,7 +109,7 @@ tests/                  Kiểm thử state machine, SDK, UI và xuất Word
 - Diff được tính lại từ câu gốc/câu sửa và escape HTML; lớp hiển thị chỉ nhận `del`, `ins`, `br`, loại bỏ mọi thuộc tính và thẻ khác.
 - System prompt giới hạn ngữ pháp/từ vựng TOPIK I và có lớp chặn một số cấu trúc TOPIK II thường gặp. Việc phân loại trình độ và đánh giá tính đúng vẫn phụ thuộc mô hình; không có bộ phân loại toàn bộ từ vựng TOPIK trong ứng dụng.
 - Với bài giáo trình, prompt nhận đúng mục tiêu và ngữ pháp của tiểu bài đang chọn. Gia sư giữ kiểu câu hỏi, mệnh lệnh, đề nghị và đuôi câu phù hợp bài học, không tự đổi tất cả sang câu kể `해요`.
-- Thiếu khóa, hết quota, lỗi mạng, JSON hỏng hoặc thiếu nội dung chấm điểm đều có thông báo tiếng Việt. Không thay đổi bản nháp khi gọi API thất bại; giữ lại nội dung chưa gửi để sao chép thử lại.
+- Thiếu khóa, hết quota, lỗi mạng, JSON hỏng hoặc thiếu nội dung chấm điểm đều có thông báo tiếng Việt. Lỗi cấu hình/xác thực không hiển thị khóa, lỗi HTTP thô hay chỉ dẫn cấu hình máy chủ cho học sinh. Không thay đổi bản nháp khi gọi API thất bại; giữ lại nội dung chưa gửi để sao chép thử lại.
 - Phiếu Word đặt font Latin `Times New Roman`, font Đông Á `Malgun Gothic` và ngôn ngữ `vi-VN`/`ko-KR`. Cài font hỗ trợ Hangul trên máy mở tài liệu; Word có thể dùng font thay thế nếu thiếu `Malgun Gothic`.
 
 Tài liệu tích hợp: [Google GenAI Python SDK](https://github.com/googleapis/python-genai), [Gemini Structured Output](https://ai.google.dev/gemini-api/docs/structured-output), [Streamlit chat input](https://docs.streamlit.io/develop/api-reference/chat/st.chat_input).
@@ -114,4 +124,4 @@ Không cần API Key thật, không gọi dịch vụ có tính phí:
 
 Kiểm thử HTTP giả lập đi qua **SDK Google GenAI thật**, xác nhận schema và parse JSON; kiểm thử giao diện dùng `streamlit.testing.v1.AppTest` để đi đủ bốn bước, tải phiếu, reset và khôi phục sau lỗi. Kiểm thử Word mở lại file với `python-docx`, đối chiếu dữ liệu và font OOXML. Chất lượng câu trả lời thực tế cần kiểm tra thêm với khóa Gemini của bạn.
 
-Bộ kiểm thử hiện tại có **38 bài đạt**, gồm kiểm tra toàn bộ 14 tiểu bài, 28 ngữ cảnh theo hai trình độ và bảo đảm khóa trên máy chủ không được điền vào ô nhập. Đã kiểm tra dependency không có xung đột. Bố cục hai cột đã được kiểm tra trên trình duyệt ở màn hình rộng, màn hình hẹp; bộ chọn bài 3 và tiểu bài 1 đã được xác nhận trực tiếp trên trình duyệt, toàn bộ 14 tiểu bài được kiểm tra bằng AppTest. Môi trường hiện tại không có LibreOffice để render phiếu Word thành từng trang, nên bố cục phân trang của `.docx` chưa được kiểm tra trực quan.
+Bộ kiểm thử bao gồm toàn bộ 14 tiểu bài, 28 ngữ cảnh theo hai trình độ và cơ chế khóa riêng trên máy chủ: không có ô nhập khóa, không lưu khóa trong phiên học/Word, không cho khóa cũ trong phiên ghi đè khóa chủ ứng dụng, và không lộ khóa qua thông báo lỗi. Các nguồn `.env`, biến môi trường và Streamlit Secrets đều có kiểm thử. Bố cục hai cột đã được kiểm tra trên trình duyệt ở màn hình rộng, màn hình hẹp; bộ chọn bài 3 và tiểu bài 1 đã được xác nhận trực tiếp trên trình duyệt, toàn bộ 14 tiểu bài được kiểm tra bằng AppTest. Môi trường hiện tại không có LibreOffice để render phiếu Word thành từng trang, nên bố cục phân trang của `.docx` chưa được kiểm tra trực quan.

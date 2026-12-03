@@ -32,6 +32,7 @@ class GeminiServiceTests(unittest.TestCase):
             schema = config.get("responseSchema", config.get("responseJsonSchema"))
             self.assertIn("corrected_sentence", schema["properties"])
             self.assertIn("systemInstruction", body)
+            self.assertNotIn("not-a-real-key", json.dumps(body))
             self.assertIn("gemini-2.5-flash", str(request.url))
             return httpx.Response(200, json={"candidates": [{
                 "content": {"role": "model", "parts": [{"text": feedback().model_dump_json()}]},
@@ -40,8 +41,17 @@ class GeminiServiceTests(unittest.TestCase):
         self.assertEqual(response.corrected_sentence, SENTENCES[0])
 
     def test_missing_key_is_handled_before_network(self):
-        with self.assertRaisesRegex(TutorServiceError, "API Key"):
+        with self.assertRaisesRegex(TutorServiceError, "chưa sẵn sàng"):
             get_tutor_response(self.session, SENTENCES[0], "", "gemini-2.5-flash")
+
+    def test_authentication_error_hides_secret_and_configuration_details(self):
+        def handler(request):
+            return httpx.Response(403, json={"error": {"code": 403, "status": "PERMISSION_DENIED",
+                                                      "message": "not-a-real-key is invalid"}})
+        with self.assertRaises(TutorServiceError) as raised:
+            self.call_with_transport(handler)
+        self.assertNotIn("not-a-real-key", str(raised.exception))
+        self.assertNotIn("thanh bên", str(raised.exception))
 
     def test_malformed_json_is_a_friendly_error(self):
         def handler(request):
