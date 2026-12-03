@@ -429,8 +429,7 @@ TOPIC_GROUPS = tuple(
 ) + tuple(
     TopicGroup(
         f"unit{unit:02d}",
-        f"Bài {unit} · {TOPIC_BY_ID[f'unit{unit:02d}_lesson1'].unit_name} — "
-        f"{TOPIC_BY_ID[f'unit{unit:02d}_lesson1'].korean}",
+        TOPIC_BY_ID[f'unit{unit:02d}_lesson1'].unit_name,
         (f"unit{unit:02d}_lesson1", f"unit{unit:02d}_lesson2"),
     )
     for unit in range(3, 10)

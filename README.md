@@ -19,7 +19,7 @@ Khi dùng Streamlit Cloud, lưu khóa một lần trong **App settings → Secre
 
 ```toml
 GEMINI_API_KEY = "DAN_KHOA_RIENG_CUA_BAN_VAO_DAY"
-GEMINI_MODEL = "gemini-3.8-flash"
+GEMINI_MODEL = "gemini-3.5-flash-lite"
 ```
 
 Giá trị trong Secrets tiếp tục được dùng khi mở phiên học mới hoặc khởi động lại ứng dụng. Ứng dụng không đặt thời hạn riêng cho khóa; khóa vẫn cần còn hiệu lực và còn hạn mức từ Google. Chỉ chủ ứng dụng cấu hình Secrets; người học vào trang và dùng gia sư trực tiếp. Nếu chưa có khóa, chức năng chat tạm khóa với thông báo chung, không hiển thị cấu hình hay yêu cầu học sinh nhập khóa.
@@ -38,13 +38,13 @@ Mở địa chỉ Streamlit in ra, mặc định [localhost:8501](http://localho
 
 Trên macOS/Linux: tạo môi trường bằng `python3 -m venv .venv`, sau đó dùng `.venv/bin/python -m pip install --upgrade -r requirements.txt` và `.venv/bin/python -m streamlit run app.py`.
 
-Đổi mô hình bằng `GEMINI_MODEL` trong `.env` hoặc Streamlit Secrets; mặc định là **`gemini-3.8-flash`** theo lựa chọn của chủ ứng dụng. Các cấu hình mặc định cũ `gemini-2.5-flash` và `gemini-3.5-flash-lite` (kể cả tiền tố `models/`) tự chuyển sang `gemini-3.8-flash`, không thay đổi hoặc yêu cầu nhập lại khóa. Mô hình tự chọn khác vẫn được giữ nếu còn dùng được và phải hỗ trợ Structured Output. SDK sử dụng `from google import genai`, không sử dụng thư viện cũ `google-generativeai`. Phiên bản đã kiểm thử: `google-genai 3.7.0`, `streamlit 1.68.0`.
+Đổi mô hình bằng `GEMINI_MODEL` trong `.env` hoặc Streamlit Secrets; mặc định là **`gemini-3.5-flash-lite`** theo lựa chọn của chủ ứng dụng. Các cấu hình cũ `gemini-2.5-flash` và `gemini-3.8-flash` (kể cả tiền tố `models/`) tự chuyển sang `gemini-3.5-flash-lite`, không thay đổi hoặc yêu cầu nhập lại khóa. Mô hình tự chọn khác vẫn được giữ nếu còn dùng được và phải hỗ trợ Structured Output. SDK sử dụng `from google import genai`, không sử dụng thư viện cũ `google-generativeai`. Phiên bản đã kiểm thử: `google-genai 3.7.0`, `streamlit 1.68.0`.
 
-Tham khảo: [Google: Gemini 3.8 Flash](https://aistudio.google.com/docs/models/gemini-3.8-flash), [hướng dẫn nâng cấp Gemini 3.8](https://aistudio.google.com/docs/whats-new-gemini-3.8). Yêu cầu API không gửi `temperature`, `top_p`, `top_k` đã bị loại bỏ ở thế hệ mới; quy tắc sư phạm và JSON Schema vẫn được giữ.
+Tham khảo: [Google: Gemini 3.5 Flash-Lite](https://aistudio.google.com/docs/models/gemini-3.5-flash-lite). Yêu cầu API giữ tham số lấy mẫu mặc định, không gửi `temperature`, `top_p`, `top_k` tùy chỉnh; quy tắc sư phạm và JSON Schema vẫn được giữ.
 
 ## Cách sử dụng
 
-1. Chọn trình độ và **chủ đề bài viết**. Có 5 chủ đề tự do và 7 bài giáo trình từ bài 3 đến bài 9. Với bài giáo trình, chọn thêm **Tiểu bài 1 hoặc 2** để xem đúng mục tiêu, mẫu ngữ pháp và bốn từ khởi động.
+1. Chọn trình độ và **chủ đề bài viết**. Danh sách chỉ hiện tên chủ đề tiếng Việt, chẳng hạn Trường học, Bạn bè, Quê hương. Có 5 chủ đề tự do và 7 chủ đề giáo trình từ bài 3 đến bài 9. Với chủ đề giáo trình, chọn thêm **Tiểu bài 1 hoặc 2** để xem đúng mục tiêu, mẫu ngữ pháp và bốn từ khởi động.
 2. Chọn **Dạng bài: Đoạn văn hoặc Bài văn nhiều đoạn**. Có thể chia sẻ ý tưởng bằng tiếng Việt, viết từng ý, nhiều câu hoặc gửi cả bản nháp. Câu hỏi tiếp theo dựa trên nội dung học sinh vừa chia sẻ, không theo danh sách cố định. Mục **Mạch ý của bạn** lưu dàn ý từ các ý học sinh thực sự nêu.
 3. Tiếp tục phát triển ý, ví dụ, lý do, cảm nhận và cách kết bài phù hợp. Gõ **ghép bài** khi muốn sắp xếp, **viết tiếp** để bổ sung. Không bắt buộc số câu hay từ nối; gia sư góp ý về ý chính, chi tiết hỗ trợ và mạch lạc. Có thể giữ câu hỏi, đề nghị hoặc mệnh lệnh theo tiểu bài.
 4. Gõ **chấm bài** để đánh giá bản gốc hiện tại, hoặc **Chấm bài:** kèm toàn bộ bài mới. Xem điểm bốn tiêu chí, bản sửa và bài tham khảo đúng trình độ. Vẫn được chỉnh sửa sau đó; đánh giá cũ được bỏ khi bản viết thay đổi để có thể chấm lại.
@@ -85,7 +85,7 @@ Với lỗi máy chủ tạm thời `500`, `502`, `503`, `504`, ứng dụng t�
 
 Log máy chủ chỉ ghi mã HTTP và số lần thử lại, không ghi khóa, URL yêu cầu, bài viết hoặc exception thô. Retry mặc định của SDK được tắt để tránh log thông báo lỗi thô; ứng dụng quản lý retry có giới hạn. Khi cần hỗ trợ, chỉ chia sẻ mã lỗi; không gửi khóa hoặc ảnh chụp nội dung Secrets.
 
-Nếu `gemini-3.8-flash` trả `404`, ứng dụng giữ đúng lựa chọn và trả `G404` để chủ ứng dụng kiểm tra quyền truy cập. Không tự hạ xuống Flash-Lite. Với một tên mô hình tùy chỉnh khác bị lỗi `404`, ứng dụng đọc tối đa 200 mục từ `models.list` bằng chính khóa máy chủ, chỉ khôi phục sang `gemini-3.8-flash` nếu API xác nhận mô hình này có trong danh sách và hỗ trợ `generateContent`. Chỉ thử khôi phục một lần, giữ nguyên bài viết và JSON Schema; không đổi mô hình khi gặp `401`, `403`, `429`. Dòng log chuyển mô hình chỉ ghi tên mặc định cố định, không ghi khóa.
+Nếu `gemini-3.5-flash-lite` trả `404`, ứng dụng giữ đúng lựa chọn và trả `G404` để chủ ứng dụng kiểm tra quyền truy cập; không tự đổi sang Flash hoặc Pro. Với một tên mô hình tùy chỉnh khác bị lỗi `404`, ứng dụng đọc tối đa 200 mục từ `models.list` bằng chính khóa máy chủ, chỉ khôi phục sang `gemini-3.5-flash-lite` nếu API xác nhận mô hình này có trong danh sách và hỗ trợ `generateContent`. Chỉ thử khôi phục một lần, giữ nguyên bài viết và JSON Schema; không đổi mô hình khi gặp `401`, `403`, `429`. Dòng log chuyển mô hình chỉ ghi tên mặc định cố định, không ghi khóa.
 
 ## Chủ đề theo giáo trình
 

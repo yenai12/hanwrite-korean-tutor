@@ -92,12 +92,14 @@ class CurriculumContentTests(unittest.TestCase):
         self.assertEqual(len({group.id for group in TOPIC_GROUPS}), 12)
         curriculum_groups = [group for group in TOPIC_GROUPS if group.id.startswith("unit")]
         self.assertEqual([group.id for group in curriculum_groups], [f"unit{unit:02}" for unit in range(3, 10)])
+        self.assertEqual([group.name for group in curriculum_groups], [
+            "Trường học", "Bạn bè", "Quê hương", "Sinh hoạt ở trường", "Ẩm thực", "Sinh hoạt hằng ngày", "Cuối tuần",
+        ])
         grouped_ids = [topic_id for group in TOPIC_GROUPS for topic_id in group.topic_ids]
         self.assertCountEqual(grouped_ids, TOPIC_BY_ID)
         self.assertEqual(len(grouped_ids), len(set(grouped_ids)))
         for unit, group in zip(range(3, 10), curriculum_groups):
             self.assertEqual(group.topic_ids, (f"unit{unit:02}_lesson1", f"unit{unit:02}_lesson2"))
-            self.assertIn(str(unit), group.name)
 
     def test_each_curriculum_grammar_can_be_credited_for_its_example(self):
         for topic_id in LESSONS:

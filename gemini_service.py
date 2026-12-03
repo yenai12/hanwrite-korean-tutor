@@ -40,7 +40,7 @@ def _generate_with_retry(client, *, model: str, contents: str, config):
 
 
 def _available_fallback(client, failed_model: str) -> str | None:
-    """Khôi phục cấu hình lỗi về 3.8 Flash, không tự hạ xuống mô hình khác."""
+    """Khôi phục cấu hình lỗi về Flash-Lite đã chọn, không đổi sang model khác."""
     if failed_model == DEFAULT_MODEL:
         return None
     models = client.models.list(config=types.ListModelsConfig(page_size=100))

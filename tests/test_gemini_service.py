@@ -41,7 +41,7 @@ class GeminiServiceTests(unittest.TestCase):
             self.assertIn("systemInstruction", body)
             self.assertNotIn("not-a-real-key", json.dumps(body))
             self.assertIn(DEFAULT_MODEL, str(request.url))
-            self.assertIn("gemini-3.8-flash", request.url.path)
+            self.assertIn("gemini-3.5-flash-lite", request.url.path)
             for deprecated in ("temperature", "topP", "topK"):
                 self.assertNotIn(deprecated, config)
             return httpx.Response(200, json={"candidates": [{
@@ -50,14 +50,15 @@ class GeminiServiceTests(unittest.TestCase):
         response = self.call_with_transport(handler)
         self.assertEqual(response.corrected_sentence, SENTENCES[0])
 
-    def test_previous_application_models_use_requested_gemini_38_flash(self):
+    def test_previous_application_models_use_requested_flash_lite(self):
         def handler(request):
             self.assertIn(DEFAULT_MODEL, request.url.path)
             self.assertNotIn("gemini-2.5-flash:", request.url.path)
+            self.assertNotIn("gemini-3.8-flash:", request.url.path)
             return httpx.Response(200, json={"candidates": [{
                 "content": {"role": "model", "parts": [{"text": feedback().model_dump_json()}]},
                 "finishReason": "STOP"}]})
-        for old_model in ("gemini-2.5-flash", "gemini-3.5-flash-lite"):
+        for old_model in ("gemini-2.5-flash", "gemini-3.8-flash"):
             with self.subTest(model=old_model):
                 self.call_with_transport(handler, model=old_model)
 
@@ -93,7 +94,7 @@ class GeminiServiceTests(unittest.TestCase):
             self.call_with_transport(handler, model="unavailable-custom-model")
         self.assertEqual([item.method for item in requests], ["POST", "GET"])
 
-    def test_gemini_38_unavailable_does_not_silently_switch_to_lite_models(self):
+    def test_flash_lite_unavailable_does_not_silently_switch_to_other_models(self):
         requests = []
         def handler(request):
             requests.append(request)
@@ -101,7 +102,7 @@ class GeminiServiceTests(unittest.TestCase):
         with self.assertRaisesRegex(TutorServiceError, "G404"):
             self.call_with_transport(handler)
         self.assertEqual(len(requests), 1)
-        self.assertIn("gemini-3.8-flash", requests[0].url.path)
+        self.assertIn("gemini-3.5-flash-lite", requests[0].url.path)
 
     def test_permission_and_quota_errors_never_switch_models(self):
         for status in (400, 401, 403, 429):
