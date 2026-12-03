@@ -1,0 +1,198 @@
+"""Xuất phiếu học tập thật bằng python-docx, không lưu khóa API vào tài liệu."""
+
+from datetime import datetime
+from io import BytesIO
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from docx import Document
+from docx.enum.table import WD_TABLE_ALIGNMENT, WD_CELL_VERTICAL_ALIGNMENT
+from docx.oxml import OxmlElement
+from docx.oxml.ns import qn
+from docx.shared import Inches, Pt, RGBColor
+
+from rendering import character_counts
+from topics import TOPIC_BY_ID
+from workflow import LearningSession
+
+
+def _font(style, size=12):
+    style.font.name = "Times New Roman"
+    style.font.size = Pt(size)
+    style.font.color.rgb = RGBColor.from_string("223A34")
+    properties = style.element.get_or_add_rPr()
+    fonts = properties.find(qn("w:rFonts"))
+    if fonts is None:
+        fonts = OxmlElement("w:rFonts")
+        properties.append(fonts)
+    for attr in ("asciiTheme", "hAnsiTheme", "eastAsiaTheme", "cstheme"):
+        fonts.attrib.pop(qn(f"w:{attr}"), None)
+    for attr, value in (("ascii", "Times New Roman"), ("hAnsi", "Times New Roman"),
+                        ("eastAsia", "Malgun Gothic"), ("cs", "Times New Roman")):
+        fonts.set(qn(f"w:{attr}"), value)
+    language = OxmlElement("w:lang")
+    language.set(qn("w:val"), "vi-VN")
+    language.set(qn("w:eastAsia"), "ko-KR")
+    properties.append(language)
+
+
+def _table(doc, headers, rows, widths):
+    table = doc.add_table(rows=1, cols=len(headers))
+    table.alignment = WD_TABLE_ALIGNMENT.CENTER
+    table.autofit = False
+    table.style = "Table Grid"
+    borders = OxmlElement("w:tblBorders")
+    for side in ("top", "left", "bottom", "right", "insideH", "insideV"):
+        border = OxmlElement(f"w:{side}")
+        for name, value in (("val", "single"), ("sz", "4"), ("color", "D9D9D9")):
+            border.set(qn(f"w:{name}"), value)
+        borders.append(border)
+    table._tbl.tblPr.append(borders)
+    for column, width in zip(table.columns, widths):
+        column.width = Inches(width)
+    for cell, text in zip(table.rows[0].cells, headers):
+        cell.text = text
+        shade = OxmlElement("w:shd")
+        shade.set(qn("w:fill"), "E7F0EC")
+        cell._tc.get_or_add_tcPr().append(shade)
+        for run in cell.paragraphs[0].runs:
+            run.bold = True
+    header_repeat = OxmlElement("w:tblHeader")
+    table.rows[0]._tr.get_or_add_trPr().append(header_repeat)
+    for values in rows:
+        for cell, value in zip(table.add_row().cells, values):
+            cell.text = str(value)
+    for row in table.rows:
+        for cell, width in zip(row.cells, widths):
+            cell.width = Inches(width)
+            cell.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.TOP
+            props = cell._tc.get_or_add_tcPr()
+            margins = OxmlElement("w:tcMar")
+            for side in ("top", "left", "bottom", "right"):
+                margin = OxmlElement(f"w:{side}")
+                margin.set(qn("w:w"), "90")
+                margin.set(qn("w:type"), "dxa")
+                margins.append(margin)
+            props.append(margins)
+            for paragraph in cell.paragraphs:
+                paragraph.paragraph_format.space_after = Pt(4)
+                for run in paragraph.runs:
+                    run.font.size = Pt(11)
+    for paragraph in table.rows[0].cells[0].paragraphs:
+        paragraph.paragraph_format.keep_with_next = True
+    return table
+
+
+def export_session(session: LearningSession) -> bytes:
+    if not session.sentences:
+        raise ValueError("Cần ít nhất một câu đã được sửa để xuất phiếu.")
+    topic = TOPIC_BY_ID[session.topic_id]
+    doc = Document()
+    section = doc.sections[0]
+    section.page_width, section.page_height = Inches(8.5), Inches(11)
+    section.top_margin = section.bottom_margin = Inches(0.85)
+    section.left_margin = section.right_margin = Inches(1)
+    for name, size in (("Normal", 12), ("Title", 19), ("Heading 1", 15),
+                       ("Heading 2", 13), ("List Bullet", 12), ("Footer", 10)):
+        _font(doc.styles[name], size)
+    normal = doc.styles["Normal"].paragraph_format
+    normal.line_spacing = 1.1
+    normal.space_after = Pt(6)
+    for name in ("Heading 1", "Heading 2"):
+        doc.styles[name].paragraph_format.space_before = Pt(14)
+        doc.styles[name].paragraph_format.space_after = Pt(6)
+        doc.styles[name].paragraph_format.keep_with_next = True
+    for border in doc.styles["Title"].element.xpath("./w:pPr/w:pBdr/w:bottom"):
+        border.set(qn("w:val"), "nil")
+
+    doc.core_properties.title = f"Phiếu luyện viết tiếng Hàn — {topic.name}"
+    doc.core_properties.subject = "Luyện viết Sơ cấp TOPIK I"
+    doc.core_properties.author = "Hanwrite"
+    doc.add_heading("PHIẾU LUYỆN VIẾT TIẾNG HÀN", 0)
+    try:
+        today = datetime.now(ZoneInfo("Asia/Ho_Chi_Minh"))
+    except ZoneInfoNotFoundError:
+        # Windows không có tzdata vẫn giữ đúng UTC+7.
+        from datetime import timedelta, timezone
+        today = datetime.now(timezone(timedelta(hours=7)))
+    doc.add_paragraph(f"Chủ đề: {topic.name} ({topic.korean})")
+    if topic.unit_number is not None:
+        doc.add_paragraph(f"Giáo trình: Bài {topic.unit_number} — {topic.unit_name} ({topic.korean})")
+        doc.add_paragraph(f"Tiểu bài {topic.lesson_number}: {topic.lesson_title}")
+    doc.add_paragraph(f"Trình độ: {session.level} (TOPIK I). Ngày học: {today:%d/%m/%Y}.")
+    doc.add_paragraph("Đã tổng kết đoạn văn." if session.final_response else
+                      f"Phiếu tạm thời: đã luyện {len(session.sentences)}/4 câu. Chưa chấm đoạn văn.")
+    if topic.unit_number is not None:
+        doc.add_heading("Mục tiêu bài học", 1)
+        for index, goal in enumerate(topic.learning_goals):
+            doc.add_paragraph(goal, style="List Bullet")
+            if index < len(topic.learning_goals_ko):
+                doc.add_paragraph(topic.learning_goals_ko[index])
+
+    doc.add_heading("Bài viết của học sinh", 1)
+    original = session.final_original or " ".join(item.original for item in session.sentences)
+    doc.add_paragraph(original)
+    doc.add_heading("Bản đã sửa", 1)
+    doc.add_paragraph(session.paragraph)
+    with_spaces, without_spaces = character_counts(session.paragraph)
+    doc.add_paragraph(f"Ký tự bản đã sửa: {with_spaces} có khoảng trắng; {without_spaces} không có khoảng trắng.")
+
+    doc.add_heading("Bản tham khảo tự nhiên hơn", 1)
+    doc.add_paragraph(session.final_response.reference_paragraph if session.final_response else
+                      "Chưa có bản tham khảo. Hoàn thành bước ghép đoạn để nhận bản tham khảo ở đúng trình độ.")
+
+    if session.final_response:
+        doc.add_heading("Đánh giá bài viết", 1)
+        total = sum(item.score for item in session.final_response.scores)
+        doc.add_paragraph(f"Tổng điểm: {total}/100. Mỗi tiêu chí tối đa 25 điểm.")
+        _table(doc, ("Tiêu chí", "Điểm", "Nhận xét"),
+               [(item.criterion, f"{item.score}/25", item.comment) for item in session.final_response.scores],
+               (2.0, 0.65, 3.85))
+
+    doc.add_heading("Điểm sáng của bài", 1)
+    for item in session.strengths:
+        doc.add_paragraph(item, style="List Bullet")
+    if not session.strengths:
+        doc.add_paragraph("Chưa có nhận xét được ghi nhận.")
+
+    doc.add_heading("Các lỗi cần lưu ý", 1)
+    if session.errors:
+        for error in session.errors:
+            paragraph = doc.add_paragraph()
+            paragraph.add_run(f"{error.category}: ").bold = True
+            paragraph.add_run(f"{error.original} → {error.correction}. {error.explanation}")
+    else:
+        doc.add_paragraph("Chưa ghi nhận lỗi trong các câu đã được gia sư nhận xét.")
+
+    doc.add_heading("Checklist ngữ pháp mục tiêu", 1)
+    for grammar in topic.grammars(session.level):
+        status = "Đã dùng đúng" if grammar.label in session.matched_grammars else "Chưa ghi nhận dùng đúng"
+        doc.add_paragraph(f"{grammar.label}: {grammar.meaning}. {status}.", style="List Bullet")
+
+    doc.add_heading("Từ vựng mở rộng", 1)
+    if session.vocabulary:
+        _table(doc, ("Từ tiếng Hàn", "Nghĩa tiếng Việt", "Ví dụ Sơ cấp"),
+               [(item.word, item.meaning, item.example) for item in session.vocabulary], (1.3, 1.8, 3.4))
+    else:
+        doc.add_paragraph("Chưa có từ vựng mới được ghi nhận.")
+
+    doc.add_heading("Đồng nghĩa và trái nghĩa", 1)
+    if session.relations:
+        _table(doc, ("Từ gốc", "Đồng nghĩa", "Trái nghĩa", "Mẹo sử dụng"),
+               [(item.original_word, ", ".join(item.synonyms) or "Không có cặp phù hợp",
+                 ", ".join(item.antonyms) or "Không có cặp phù hợp", item.usage_tip)
+                for item in session.relations], (1.0, 1.3, 1.3, 2.9))
+    else:
+        doc.add_paragraph("Chưa có cặp từ phù hợp được ghi nhận.")
+
+    footer = section.footer.paragraphs[0]
+    footer.text = "Hanwrite — Luyện viết từng câu"
+    alignment_tab = OxmlElement("w:ptab")
+    for attribute, value in (("alignment", "right"), ("relativeTo", "margin"), ("leader", "none")):
+        alignment_tab.set(qn("w:" + attribute), value)
+    footer.add_run()._r.append(alignment_tab)
+    page = OxmlElement("w:fldSimple")
+    page.set(qn("w:instr"), "PAGE")
+    footer._p.append(page)
+    output = BytesIO()
+    doc.save(output)
+    return output.getvalue()
