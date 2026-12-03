@@ -57,20 +57,22 @@ class ServerSettingsTests(unittest.TestCase):
         self.assertNotIn("hidden-owner-key", str(settings))
 
     def test_legacy_model_in_streamlit_secrets_migrates_without_changing_key(self):
-        with patch("settings.dotenv_values", return_value={}):
-            settings = load_server_settings(self.env_file, {"GEMINI_API_KEY": "owner-cloud-secret",
-                                                           "GEMINI_MODEL": "gemini-2.5-flash"})
-        self.assertEqual(settings.api_key, "owner-cloud-secret")
-        self.assertEqual(settings.model, DEFAULT_MODEL)
-        self.assertEqual(settings.model, "gemini-3.5-flash-lite")
+        for old_model in ("gemini-2.5-flash", "gemini-3.5-flash-lite"):
+            with self.subTest(model=old_model), patch("settings.dotenv_values", return_value={}):
+                settings = load_server_settings(self.env_file, {"GEMINI_API_KEY": "owner-cloud-secret",
+                                                               "GEMINI_MODEL": old_model})
+            self.assertEqual(settings.api_key, "owner-cloud-secret")
+            self.assertEqual(settings.model, DEFAULT_MODEL)
+            self.assertEqual(settings.model, "gemini-3.8-flash")
 
     def test_legacy_model_in_dotenv_and_environment_also_migrates(self):
         for source in ("dotenv", "environment"):
-            with self.subTest(source=source):
-                local = {"GEMINI_MODEL": "models/gemini-2.5-flash"} if source == "dotenv" else {}
-                environment = {"GEMINI_MODEL": "gemini-2.5-flash"} if source == "environment" else {}
-                with patch("settings.dotenv_values", return_value=local), patch.dict("os.environ", environment):
-                    self.assertEqual(load_server_settings(self.env_file).model, DEFAULT_MODEL)
+            for old_model in ("gemini-2.5-flash", "gemini-3.5-flash-lite"):
+                with self.subTest(source=source, model=old_model):
+                    local = {"GEMINI_MODEL": f"models/{old_model}"} if source == "dotenv" else {}
+                    environment = {"GEMINI_MODEL": old_model} if source == "environment" else {}
+                    with patch("settings.dotenv_values", return_value=local), patch.dict("os.environ", environment):
+                        self.assertEqual(load_server_settings(self.env_file).model, "gemini-3.8-flash")
 
     def test_custom_model_selection_is_preserved_and_model_prefix_is_supported(self):
         self.assertEqual(resolve_model_name(" models/gemini-3.8-flash "), "gemini-3.8-flash")

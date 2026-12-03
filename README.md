@@ -19,7 +19,7 @@ Khi dùng Streamlit Cloud, lưu khóa một lần trong **App settings → Secre
 
 ```toml
 GEMINI_API_KEY = "DAN_KHOA_RIENG_CUA_BAN_VAO_DAY"
-GEMINI_MODEL = "gemini-3.5-flash-lite"
+GEMINI_MODEL = "gemini-3.8-flash"
 ```
 
 Giá trị trong Secrets tiếp tục được dùng khi mở phiên học mới hoặc khởi động lại ứng dụng. Ứng dụng không đặt thời hạn riêng cho khóa; khóa vẫn cần còn hiệu lực và còn hạn mức từ Google. Chỉ chủ ứng dụng cấu hình Secrets; người học vào trang và dùng gia sư trực tiếp. Nếu chưa có khóa, chức năng chat tạm khóa với thông báo chung, không hiển thị cấu hình hay yêu cầu học sinh nhập khóa.
@@ -38,9 +38,9 @@ Mở địa chỉ Streamlit in ra, mặc định [localhost:8501](http://localho
 
 Trên macOS/Linux: tạo môi trường bằng `python3 -m venv .venv`, sau đó dùng `.venv/bin/python -m pip install --upgrade -r requirements.txt` và `.venv/bin/python -m streamlit run app.py`.
 
-Đổi mô hình bằng `GEMINI_MODEL` trong `.env` hoặc Streamlit Secrets; mặc định là `gemini-3.5-flash-lite`, bản thay thế chính thức cho `gemini-2.5-flash`. Cấu hình cũ `gemini-2.5-flash` (kể cả tiền tố `models/`) tự chuyển sang bản mới, không thay đổi hoặc yêu cầu nhập lại khóa. Mô hình tự chọn khác vẫn được giữ nếu còn dùng được và phải hỗ trợ Structured Output. SDK sử dụng `from google import genai`, không sử dụng thư viện cũ `google-generativeai`. Phiên bản đã kiểm thử: `google-genai 3.7.0`, `streamlit 1.68.0`.
+Đổi mô hình bằng `GEMINI_MODEL` trong `.env` hoặc Streamlit Secrets; mặc định là **`gemini-3.8-flash`** theo lựa chọn của chủ ứng dụng. Các cấu hình mặc định cũ `gemini-2.5-flash` và `gemini-3.5-flash-lite` (kể cả tiền tố `models/`) tự chuyển sang `gemini-3.8-flash`, không thay đổi hoặc yêu cầu nhập lại khóa. Mô hình tự chọn khác vẫn được giữ nếu còn dùng được và phải hỗ trợ Structured Output. SDK sử dụng `from google import genai`, không sử dụng thư viện cũ `google-generativeai`. Phiên bản đã kiểm thử: `google-genai 3.7.0`, `streamlit 1.68.0`.
 
-Tham khảo: [Google: thay thế Gemini 2.5 Flash](https://aistudio.google.com/docs/models/gemini-2.5-flash), [hướng dẫn nâng cấp và tham số API](https://aistudio.google.com/docs/whats-new-gemini-3.6). Yêu cầu API không gửi `temperature`, `top_p`, `top_k` đã bị loại bỏ ở thế hệ mới; quy tắc sư phạm và JSON Schema vẫn được giữ.
+Tham khảo: [Google: Gemini 3.8 Flash](https://aistudio.google.com/docs/models/gemini-3.8-flash), [hướng dẫn nâng cấp Gemini 3.8](https://aistudio.google.com/docs/whats-new-gemini-3.8). Yêu cầu API không gửi `temperature`, `top_p`, `top_k` đã bị loại bỏ ở thế hệ mới; quy tắc sư phạm và JSON Schema vẫn được giữ.
 
 ## Cách sử dụng
 
@@ -81,7 +81,7 @@ Nếu đã gửi được tin nhắn nhưng gặp lỗi, xem mã hỗ trợ tron
 
 Log máy chủ chỉ ghi `Gemini request failed (HTTP ...)`, không ghi khóa, URL yêu cầu hoặc bài viết. Khi cần hỗ trợ, chỉ chia sẻ mã lỗi; không gửi khóa hoặc ảnh chụp nội dung Secrets.
 
-Nếu lần gọi trả `404`, ứng dụng đọc tối đa 200 mục từ `models.list` bằng chính khóa máy chủ rồi chọn một mô hình Flash-Lite đã có trong danh sách và hỗ trợ `generateContent`. Thứ tự: `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, `gemini-2.5-flash-lite`; loại trừ mô hình vừa lỗi. Chỉ thử thay thế một lần, giữ nguyên bài viết và JSON Schema. Không chọn mô hình Pro/embedding và không đổi mô hình khi gặp `401`, `403`, `429`. Nếu không có lựa chọn phù hợp, trả `G404` để chủ ứng dụng kiểm tra quyền tài nguyên. Dòng log chuyển mô hình chỉ ghi tên từ danh sách cố định này, không ghi khóa.
+Nếu `gemini-3.8-flash` trả `404`, ứng dụng giữ đúng lựa chọn và trả `G404` để chủ ứng dụng kiểm tra quyền truy cập. Không tự hạ xuống Flash-Lite. Với một tên mô hình tùy chỉnh khác bị lỗi `404`, ứng dụng đọc tối đa 200 mục từ `models.list` bằng chính khóa máy chủ, chỉ khôi phục sang `gemini-3.8-flash` nếu API xác nhận mô hình này có trong danh sách và hỗ trợ `generateContent`. Chỉ thử khôi phục một lần, giữ nguyên bài viết và JSON Schema; không đổi mô hình khi gặp `401`, `403`, `429`. Dòng log chuyển mô hình chỉ ghi tên mặc định cố định, không ghi khóa.
 
 ## Chủ đề theo giáo trình
 

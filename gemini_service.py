@@ -15,7 +15,6 @@ from settings import DEFAULT_MODEL, resolve_model_name
 from workflow import LearningSession, ResponseContractError, validate_response
 
 LOGGER = logging.getLogger(__name__)
-FALLBACK_MODELS = (DEFAULT_MODEL, "gemini-3.1-flash-lite", "gemini-2.5-flash-lite")
 
 
 class TutorServiceError(Exception):
@@ -23,16 +22,15 @@ class TutorServiceError(Exception):
 
 
 def _available_fallback(client, failed_model: str) -> str | None:
-    """Chỉ chọn Flash-Lite đã được API xác nhận hỗ trợ generateContent với khóa này."""
-    available = set()
+    """Khôi phục cấu hình lỗi về 3.8 Flash, không tự hạ xuống mô hình khác."""
+    if failed_model == DEFAULT_MODEL:
+        return None
     models = client.models.list(config=types.ListModelsConfig(page_size=100))
     for model in islice(models, 200):
         name = (model.name or "").removeprefix("models/")
-        if name in FALLBACK_MODELS and "generateContent" in (model.supported_actions or []):
-            available.add(name)
-        if DEFAULT_MODEL in available and DEFAULT_MODEL != failed_model:
-            break
-    return next((name for name in FALLBACK_MODELS if name != failed_model and name in available), None)
+        if name == DEFAULT_MODEL and "generateContent" in (model.supported_actions or []):
+            return DEFAULT_MODEL
+    return None
 
 
 def validate_beginner_output(response: TutorResponse) -> None:
@@ -81,7 +79,7 @@ def get_tutor_response(session: LearningSession, text: str, api_key: str, model:
                 fallback = _available_fallback(client, selected_model)
                 if fallback is None:
                     raise
-                # Giá trị này luôn từ allowlist hằng số, không lấy chuỗi lỗi/khóa để log.
+                # Chỉ có mô hình mặc định đã được xác nhận, không lấy chuỗi lỗi/khóa để log.
                 LOGGER.warning("Gemini selected an available fallback model: %s", fallback)
                 result = client.models.generate_content(model=fallback, contents=contents, config=config)
         if not result.text:

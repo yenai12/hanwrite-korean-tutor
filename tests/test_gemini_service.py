@@ -35,6 +35,7 @@ class GeminiServiceTests(unittest.TestCase):
             self.assertIn("systemInstruction", body)
             self.assertNotIn("not-a-real-key", json.dumps(body))
             self.assertIn(DEFAULT_MODEL, str(request.url))
+            self.assertIn("gemini-3.8-flash", request.url.path)
             for deprecated in ("temperature", "topP", "topK"):
                 self.assertNotIn(deprecated, config)
             return httpx.Response(200, json={"candidates": [{
@@ -43,14 +44,16 @@ class GeminiServiceTests(unittest.TestCase):
         response = self.call_with_transport(handler)
         self.assertEqual(response.corrected_sentence, SENTENCES[0])
 
-    def test_legacy_model_requests_use_the_official_replacement(self):
+    def test_previous_application_models_use_requested_gemini_38_flash(self):
         def handler(request):
             self.assertIn(DEFAULT_MODEL, request.url.path)
             self.assertNotIn("gemini-2.5-flash:", request.url.path)
             return httpx.Response(200, json={"candidates": [{
                 "content": {"role": "model", "parts": [{"text": feedback().model_dump_json()}]},
                 "finishReason": "STOP"}]})
-        self.call_with_transport(handler, model="gemini-2.5-flash")
+        for old_model in ("gemini-2.5-flash", "gemini-3.5-flash-lite"):
+            with self.subTest(model=old_model):
+                self.call_with_transport(handler, model=old_model)
 
     def test_404_discovers_an_available_model_and_retries_once_with_same_schema(self):
         requests = []
@@ -84,28 +87,15 @@ class GeminiServiceTests(unittest.TestCase):
             self.call_with_transport(handler, model="unavailable-custom-model")
         self.assertEqual([item.method for item in requests], ["POST", "GET"])
 
-    def test_default_model_404_uses_another_available_lite_once_without_looping(self):
-        for replacement_status in (200, 404):
-            with self.subTest(replacement_status=replacement_status):
-                requests = []
-                def handler(request):
-                    requests.append(request)
-                    if request.method == "GET":
-                        return httpx.Response(200, json={"models": [
-                            {"name": f"models/{DEFAULT_MODEL}", "supportedGenerationMethods": ["generateContent"]},
-                            {"name": "models/gemini-3.1-flash-lite", "supportedGenerationMethods": ["generateContent"]}]})
-                    if DEFAULT_MODEL in request.url.path or replacement_status == 404:
-                        return httpx.Response(404, json={"error": {"code": 404, "message": "unavailable"}})
-                    self.assertIn("gemini-3.1-flash-lite", request.url.path)
-                    return httpx.Response(200, json={"candidates": [{
-                        "content": {"role": "model", "parts": [{"text": feedback().model_dump_json()}]},
-                        "finishReason": "STOP"}]})
-                if replacement_status == 200:
-                    self.assertEqual(self.call_with_transport(handler).corrected_sentence, SENTENCES[0])
-                else:
-                    with self.assertRaisesRegex(TutorServiceError, "G404"):
-                        self.call_with_transport(handler)
-                self.assertEqual([item.method for item in requests], ["POST", "GET", "POST"])
+    def test_gemini_38_unavailable_does_not_silently_switch_to_lite_models(self):
+        requests = []
+        def handler(request):
+            requests.append(request)
+            return httpx.Response(404, json={"error": {"code": 404, "message": "unavailable"}})
+        with self.assertRaisesRegex(TutorServiceError, "G404"):
+            self.call_with_transport(handler)
+        self.assertEqual(len(requests), 1)
+        self.assertIn("gemini-3.8-flash", requests[0].url.path)
 
     def test_permission_and_quota_errors_never_switch_models(self):
         for status in (401, 403, 429):

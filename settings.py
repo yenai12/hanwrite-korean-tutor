@@ -8,9 +8,13 @@ from typing import Any
 
 from dotenv import dotenv_values
 
-DEFAULT_MODEL = "gemini-3.5-flash-lite"
-# Cấu hình Secrets cũ vẫn tự chuyển sang bản thay thế chính thức của Google.
-MODEL_MIGRATIONS = {"gemini-2.5-flash": DEFAULT_MODEL}
+DEFAULT_MODEL = "gemini-3.8-flash"
+# Nâng cấp các cấu hình mặc định cũ của ứng dụng theo lựa chọn của chủ ứng dụng.
+# Secrets hiện có không cần nhập lại khóa khi chuyển sang Gemini 3.8 Flash.
+MODEL_MIGRATIONS = {
+    "gemini-2.5-flash": DEFAULT_MODEL,
+    "gemini-3.5-flash-lite": DEFAULT_MODEL,
+}
 
 
 def resolve_model_name(value: str) -> str:
