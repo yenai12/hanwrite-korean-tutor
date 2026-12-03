@@ -8,7 +8,14 @@ from typing import Any
 
 from dotenv import dotenv_values
 
-DEFAULT_MODEL = "gemini-2.5-flash"
+DEFAULT_MODEL = "gemini-3.5-flash-lite"
+# Cấu hình Secrets cũ vẫn tự chuyển sang bản thay thế chính thức của Google.
+MODEL_MIGRATIONS = {"gemini-2.5-flash": DEFAULT_MODEL}
+
+
+def resolve_model_name(value: str) -> str:
+    name = value.strip().removeprefix("models/")
+    return MODEL_MIGRATIONS.get(name, name) or DEFAULT_MODEL
 
 
 @dataclass(frozen=True)
@@ -44,5 +51,5 @@ def load_server_settings(env_file: Path, cloud_secrets: Mapping[str, Any] | None
 
     return ServerSettings(
         api_key=setting("GEMINI_API_KEY") or setting("GOOGLE_API_KEY"),
-        model=setting("GEMINI_MODEL") or DEFAULT_MODEL,
+        model=resolve_model_name(setting("GEMINI_MODEL")),
     )

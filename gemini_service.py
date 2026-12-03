@@ -2,6 +2,7 @@
 
 import logging
 import re
+from itertools import islice
 
 import httpx
 from google import genai
@@ -10,13 +11,28 @@ from pydantic import ValidationError
 
 from models import TutorResponse
 from prompts import SYSTEM_PROMPT, build_context
+from settings import DEFAULT_MODEL, resolve_model_name
 from workflow import LearningSession, ResponseContractError, validate_response
 
 LOGGER = logging.getLogger(__name__)
+FALLBACK_MODELS = (DEFAULT_MODEL, "gemini-3.1-flash-lite", "gemini-2.5-flash-lite")
 
 
 class TutorServiceError(Exception):
     """Thông báo có thể hiển thị, không chứa khóa hay nội dung lỗi HTTP thô."""
+
+
+def _available_fallback(client, failed_model: str) -> str | None:
+    """Chỉ chọn Flash-Lite đã được API xác nhận hỗ trợ generateContent với khóa này."""
+    available = set()
+    models = client.models.list(config=types.ListModelsConfig(page_size=100))
+    for model in islice(models, 200):
+        name = (model.name or "").removeprefix("models/")
+        if name in FALLBACK_MODELS and "generateContent" in (model.supported_actions or []):
+            available.add(name)
+        if DEFAULT_MODEL in available and DEFAULT_MODEL != failed_model:
+            break
+    return next((name for name in FALLBACK_MODELS if name != failed_model and name in available), None)
 
 
 def validate_beginner_output(response: TutorResponse) -> None:
@@ -48,19 +64,26 @@ def get_tutor_response(session: LearningSession, text: str, api_key: str, model:
                 httpx_client=httpx.Client(timeout=45),
             ),
         ) as client:
-            result = client.models.generate_content(
-                model=model.strip(),
-                contents=build_context(session, text),
-                config=types.GenerateContentConfig(
-                    system_instruction=SYSTEM_PROMPT,
-                    temperature=0.35,
-                    max_output_tokens=8192,
-                    response_mime_type="application/json",
-                    # Dùng JSON Schema gốc của Pydantic: next_stage có enum số.
-                    # response_schema qua lớp OpenAPI của SDK chỉ nhận enum chuỗi.
-                    response_json_schema=TutorResponse.model_json_schema(),
-                ),
+            selected_model = resolve_model_name(model)
+            contents = build_context(session, text)
+            config = types.GenerateContentConfig(
+                system_instruction=SYSTEM_PROMPT,
+                # Gemini mới không dùng temperature/top_p/top_k tùy chỉnh.
+                max_output_tokens=8192,
+                response_mime_type="application/json",
+                response_json_schema=TutorResponse.model_json_schema(),
             )
+            try:
+                result = client.models.generate_content(model=selected_model, contents=contents, config=config)
+            except errors.APIError as first_error:
+                if first_error.code != 404:
+                    raise
+                fallback = _available_fallback(client, selected_model)
+                if fallback is None:
+                    raise
+                # Giá trị này luôn từ allowlist hằng số, không lấy chuỗi lỗi/khóa để log.
+                LOGGER.warning("Gemini selected an available fallback model: %s", fallback)
+                result = client.models.generate_content(model=fallback, contents=contents, config=config)
         if not result.text:
             raise TutorServiceError("Gemini chưa trả về nội dung. Hãy thử gửi lại bài sau một lúc.")
         response = TutorResponse.model_validate_json(result.text)
