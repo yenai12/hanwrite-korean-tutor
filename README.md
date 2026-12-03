@@ -63,6 +63,22 @@ Quy trình GitHub Actions trong `.github/workflows/tests.yml` tự chạy bộ k
 
 Hướng dẫn chính thức: [Deploy an app](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/deploy), [Secrets management](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/secrets-management).
 
+## Khi gia sư chưa sẵn sàng
+
+Nếu ô chat bị khóa ngay khi mở trang, máy chủ chưa đọc được khóa. Chủ ứng dụng kiểm tra tên `GEMINI_API_KEY` và cú pháp TOML trong **App settings → Secrets**.
+
+Nếu đã gửi được tin nhắn nhưng gặp lỗi, xem mã hỗ trợ trong thông báo:
+
+| Mã | Nhóm nguyên nhân | Việc chủ ứng dụng cần kiểm tra |
+| --- | --- | --- |
+| G401 | Xác thực dịch vụ không thành công | Khóa còn hiệu lực, đúng loại và được lưu chính xác |
+| G403 | Không có quyền truy cập | Quyền của khóa, dự án Google và các giới hạn API |
+| G404 | Không tìm thấy mô hình/tài nguyên | `GEMINI_MODEL` và quyền dùng mô hình của dự án |
+| G400 | Yêu cầu bị từ chối | Cấu hình khóa, tên mô hình và tính năng Structured Output |
+| G429 | Hết hạn mức hoặc quá nhiều lượt gọi | Hạn mức của dự án và thời gian thử lại |
+
+Log máy chủ chỉ ghi `Gemini request failed (HTTP ...)`, không ghi khóa, URL yêu cầu hoặc bài viết. Khi cần hỗ trợ, chỉ chia sẻ mã lỗi; không gửi khóa hoặc ảnh chụp nội dung Secrets.
+
 ## Chủ đề theo giáo trình
 
 Mỗi bài có hai tiểu bài riêng với bốn câu hỏi luyện viết, bốn từ vựng khởi động và checklist ngữ pháp đúng phạm vi. Tiêu đề và mục tiêu gốc tiếng Hàn được giữ lại; mục tiêu có bản dịch tiếng Việt. Các mẫu có ký hiệu ¹/² được phân biệt theo cách dùng trong từng tiểu bài.

@@ -1,5 +1,6 @@
 """Google GenAI SDK mới (google-genai), structured output với Pydantic."""
 
+import logging
 import re
 
 import httpx
@@ -10,6 +11,8 @@ from pydantic import ValidationError
 from models import TutorResponse
 from prompts import SYSTEM_PROMPT, build_context
 from workflow import LearningSession, ResponseContractError, validate_response
+
+LOGGER = logging.getLogger(__name__)
 
 
 class TutorServiceError(Exception):
@@ -67,18 +70,22 @@ def get_tutor_response(session: LearningSession, text: str, api_key: str, model:
     except TutorServiceError:
         raise
     except errors.APIError as exc:
-        code = exc.code
-        if code in {401, 403}:
-            message = "Gia sư tạm thời chưa sẵn sàng. Vui lòng thử lại sau."
+        code = exc.code if isinstance(exc.code, int) else 0
+        # Chỉ ghi mã HTTP, không ghi exception, URL, headers, khóa hoặc bài viết.
+        LOGGER.warning("Gemini request failed (HTTP %s)", code)
+        if code == 401:
+            message = "Gia sư chưa xác thực được với dịch vụ AI. Vui lòng liên hệ quản trị viên."
+        elif code == 403:
+            message = "Dịch vụ AI đang từ chối quyền truy cập của ứng dụng. Vui lòng liên hệ quản trị viên."
         elif code == 429:
             message = "Gia sư đã đạt hạn mức phục vụ tạm thời. Bạn hãy chờ một lúc rồi thử lại."
         elif code == 404:
-            message = "Gia sư tạm thời chưa sẵn sàng. Vui lòng thử lại sau."
+            message = "Mô hình AI của gia sư hiện không khả dụng. Vui lòng liên hệ quản trị viên."
         elif code == 400:
             message = "Gia sư tạm thời chưa xử lý được bài viết. Vui lòng thử lại sau."
         else:
             message = "Dịch vụ Gemini tạm thời chưa phản hồi. Bài đã lưu vẫn còn; hãy thử lại sau."
-        raise TutorServiceError(message) from None
+        raise TutorServiceError(f"{message} Mã hỗ trợ: G{code:03d}.") from None
     except (httpx.HTTPError, TimeoutError, ConnectionError, OSError):
         raise TutorServiceError("Không kết nối được Gemini hoặc đã quá thời gian chờ. Hãy kiểm tra mạng và thử lại.") from None
     except (ValidationError, ResponseContractError, ValueError, TypeError):

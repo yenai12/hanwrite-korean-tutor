@@ -53,6 +53,23 @@ class GeminiServiceTests(unittest.TestCase):
         self.assertNotIn("not-a-real-key", str(raised.exception))
         self.assertNotIn("thanh bên", str(raised.exception))
 
+    def test_auth_permission_and_model_failures_have_distinct_safe_support_codes(self):
+        for status in (401, 403, 404):
+            with self.subTest(status=status):
+                def handler(request):
+                    return httpx.Response(status, json={"error": {
+                        "code": status, "message": "private request not-a-real-key", "status": "ERROR"}})
+                with self.assertLogs("gemini_service", level="WARNING") as recorded:
+                    with self.assertRaises(TutorServiceError) as raised:
+                        self.call_with_transport(handler)
+                message = str(raised.exception)
+                self.assertIn(f"G{status}", message)
+                self.assertNotIn("not-a-real-key", message)
+                logs = "\n".join(recorded.output)
+                self.assertIn(f"HTTP {status}", logs)
+                self.assertNotIn("not-a-real-key", logs)
+                self.assertNotIn(SENTENCES[0], logs)
+
     def test_malformed_json_is_a_friendly_error(self):
         def handler(request):
             return httpx.Response(200, json={"candidates": [{
