@@ -3,6 +3,8 @@
 import logging
 import re
 from itertools import islice
+from random import uniform
+from time import sleep
 
 import httpx
 from google import genai
@@ -15,10 +17,26 @@ from settings import DEFAULT_MODEL, resolve_model_name
 from workflow import LearningSession, ResponseContractError, validate_response
 
 LOGGER = logging.getLogger(__name__)
+RETRYABLE_STATUS_CODES = frozenset({500, 502, 503, 504})
+RETRY_DELAYS = (1.0, 2.0)  # Hai lần thử lại, tối đa ba lần gửi cho cùng mô hình.
 
 
 class TutorServiceError(Exception):
     """Thông báo có thể hiển thị, không chứa khóa hay nội dung lỗi HTTP thô."""
+
+
+def _generate_with_retry(client, *, model: str, contents: str, config):
+    """Thử lại lỗi máy chủ tạm thời; không đổi bài, schema hay model."""
+    for attempt in range(len(RETRY_DELAYS) + 1):
+        try:
+            return client.models.generate_content(model=model, contents=contents, config=config)
+        except errors.APIError as error:
+            if error.code not in RETRYABLE_STATUS_CODES or attempt == len(RETRY_DELAYS):
+                raise
+            # Không log exception: thông báo thô có thể chứa khóa hoặc bài viết.
+            LOGGER.warning("Gemini retrying temporary failure (HTTP %s, next attempt %s/3)",
+                           error.code, attempt + 2)
+            sleep(RETRY_DELAYS[attempt] + uniform(0.0, 0.5))
 
 
 def _available_fallback(client, failed_model: str) -> str | None:
@@ -58,6 +76,7 @@ def get_tutor_response(session: LearningSession, text: str, api_key: str, model:
             http_options=types.HttpOptions(
                 timeout=45_000,
                 api_version="v1beta",
+                # Tự quản lý retry có giới hạn ở trên; SDK log lỗi thô khi retry.
                 retry_options=types.HttpRetryOptions(attempts=1),
                 httpx_client=httpx.Client(timeout=45),
             ),
@@ -72,7 +91,7 @@ def get_tutor_response(session: LearningSession, text: str, api_key: str, model:
                 response_json_schema=TutorResponse.model_json_schema(),
             )
             try:
-                result = client.models.generate_content(model=selected_model, contents=contents, config=config)
+                result = _generate_with_retry(client, model=selected_model, contents=contents, config=config)
             except errors.APIError as first_error:
                 if first_error.code != 404:
                     raise
@@ -81,7 +100,7 @@ def get_tutor_response(session: LearningSession, text: str, api_key: str, model:
                     raise
                 # Chỉ có mô hình mặc định đã được xác nhận, không lấy chuỗi lỗi/khóa để log.
                 LOGGER.warning("Gemini selected an available fallback model: %s", fallback)
-                result = client.models.generate_content(model=fallback, contents=contents, config=config)
+                result = _generate_with_retry(client, model=fallback, contents=contents, config=config)
         if not result.text:
             raise TutorServiceError("Gemini chưa trả về nội dung. Hãy thử gửi lại bài sau một lúc.")
         response = TutorResponse.model_validate_json(result.text)
@@ -104,6 +123,9 @@ def get_tutor_response(session: LearningSession, text: str, api_key: str, model:
             message = "Mô hình AI của gia sư hiện không khả dụng. Vui lòng liên hệ quản trị viên."
         elif code == 400:
             message = "Gia sư tạm thời chưa xử lý được bài viết. Vui lòng thử lại sau."
+        elif code == 503:
+            message = ("Dịch vụ AI đang quá tải hoặc tạm gián đoạn, chưa xử lý được lượt này. "
+                       "Bản nháp được giữ nguyên; bạn hãy chờ một lúc rồi gửi lại nội dung bên dưới.")
         else:
             message = "Dịch vụ Gemini tạm thời chưa phản hồi. Bài đã lưu vẫn còn; hãy thử lại sau."
         raise TutorServiceError(f"{message} Mã hỗ trợ: G{code:03d}.") from None

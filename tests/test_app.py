@@ -115,6 +115,26 @@ class AppTests(unittest.TestCase):
         self.assertTrue(app.error)
         self.assertEqual(app.code[0].value, SENTENCES[0])
 
+    def test_503_preserves_existing_writing_and_resubmission_adds_it_only_once(self):
+        app = self.open_app()
+        with patch("gemini_service.get_tutor_response", return_value=feedback()):
+            app.chat_input[0].set_value(SENTENCES[0]).run()
+        previous = app.session_state.lesson
+        with patch("gemini_service.get_tutor_response", side_effect=TutorServiceError(
+                "Dịch vụ AI đang quá tải. Mã hỗ trợ: G503.")):
+            app.chat_input[0].set_value(SENTENCES[1]).run()
+        self.assertFalse(app.exception)
+        self.assertEqual(app.session_state.lesson.student_draft, previous.student_draft)
+        self.assertEqual(app.session_state.lesson.messages, previous.messages)
+        self.assertEqual(app.session_state.failed_submission, SENTENCES[1])
+        self.assertIn("G503", app.error[0].value)
+        with patch("gemini_service.get_tutor_response", return_value=feedback(SENTENCES[1])):
+            app.chat_input[0].set_value(SENTENCES[1]).run()
+        self.assertFalse(app.exception)
+        self.assertEqual(app.session_state.lesson.student_draft, " ".join(SENTENCES[:2]))
+        self.assertNotIn("failed_submission", app.session_state)
+        self.assertNotIn("service_error", app.session_state)
+
     def test_reset_and_topic_change_start_new_session_and_reuse_server_key(self):
         app = self.open_app()
         old_id = app.session_state.lesson.id

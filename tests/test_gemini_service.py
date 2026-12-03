@@ -18,6 +18,12 @@ REAL_HTTPX_CLIENT = httpx.Client
 class GeminiServiceTests(unittest.TestCase):
     def setUp(self):
         self.session = LearningSession.new("introduction", LEVELS[0])
+        sleeper = patch("gemini_service.sleep")
+        self.retry_sleep = sleeper.start()
+        self.addCleanup(sleeper.stop)
+        jitter = patch("gemini_service.uniform", return_value=0.25)
+        jitter.start()
+        self.addCleanup(jitter.stop)
 
     def call_with_transport(self, handler, model=DEFAULT_MODEL):
         client = REAL_HTTPX_CLIENT(transport=httpx.MockTransport(handler))
@@ -98,7 +104,7 @@ class GeminiServiceTests(unittest.TestCase):
         self.assertIn("gemini-3.8-flash", requests[0].url.path)
 
     def test_permission_and_quota_errors_never_switch_models(self):
-        for status in (401, 403, 429):
+        for status in (400, 401, 403, 429):
             with self.subTest(status=status):
                 requests = []
                 def handler(request):
@@ -107,6 +113,72 @@ class GeminiServiceTests(unittest.TestCase):
                 with self.assertRaisesRegex(TutorServiceError, f"G{status}"):
                     self.call_with_transport(handler)
                 self.assertEqual(len(requests), 1)
+                self.retry_sleep.assert_not_called()
+
+    def test_503_retries_same_model_and_input_then_recovers_without_changing_session(self):
+        requests = []
+        def handler(request):
+            requests.append(request)
+            if len(requests) < 3:
+                return httpx.Response(503, json={"error": {
+                    "code": 503, "status": "UNAVAILABLE", "message": "Temporarily overloaded"}})
+            return httpx.Response(200, json={"candidates": [{"content": {
+                "role": "model", "parts": [{"text": feedback().model_dump_json()}]}, "finishReason": "STOP"}]})
+        response = self.call_with_transport(handler)
+        self.assertEqual(response.corrected_sentence, SENTENCES[0])
+        self.assertEqual(len(requests), 3)
+        self.assertEqual({str(request.url) for request in requests}, {str(requests[0].url)})
+        self.assertEqual({request.content for request in requests}, {requests[0].content})
+        self.assertEqual({request.headers["x-goog-api-key"] for request in requests}, {"not-a-real-key"})
+        self.assertEqual([item.args[0] for item in self.retry_sleep.call_args_list], [1.25, 2.25])
+        self.assertEqual(len(self.session.messages), 1)
+        self.assertFalse(self.session.sentences)
+
+    def test_persistent_503_stops_after_three_attempts_and_hides_private_error_data(self):
+        requests = []
+        private_message = "not-a-real-key https://private.example " + SENTENCES[0]
+        def handler(request):
+            requests.append(request)
+            return httpx.Response(503, json={"error": {
+                "code": 503, "message": private_message, "status": "UNAVAILABLE"}})
+        with self.assertLogs(level="INFO") as recorded:
+            with self.assertRaises(TutorServiceError) as raised:
+                self.call_with_transport(handler)
+        self.assertEqual(len(requests), 3)
+        self.assertEqual(self.retry_sleep.call_count, 2)
+        message = str(raised.exception)
+        self.assertIn("G503", message)
+        self.assertIn("quá tải hoặc tạm gián đoạn", message)
+        self.assertIn("Bản nháp được giữ nguyên", message)
+        for text in (message, "\n".join(recorded.output)):
+            self.assertNotIn("not-a-real-key", text)
+            self.assertNotIn("private.example", text)
+            self.assertNotIn(SENTENCES[0], text)
+        self.assertEqual(len(self.session.messages), 1)
+
+    def test_other_transient_server_errors_also_recover(self):
+        for status in (500, 502, 504):
+            with self.subTest(status=status):
+                requests = []
+                def handler(request):
+                    requests.append(request)
+                    if len(requests) == 1:
+                        return httpx.Response(status, json={"error": {"code": status, "message": "temporary"}})
+                    return httpx.Response(200, json={"candidates": [{"content": {
+                        "role": "model", "parts": [{"text": feedback().model_dump_json()}]}, "finishReason": "STOP"}]})
+                self.call_with_transport(handler)
+                self.assertEqual(len(requests), 2)
+
+    def test_503_followed_by_permission_error_stops_immediately(self):
+        requests = []
+        def handler(request):
+            requests.append(request)
+            status = 503 if len(requests) == 1 else 403
+            return httpx.Response(status, json={"error": {"code": status, "message": "private error"}})
+        with self.assertRaisesRegex(TutorServiceError, "G403"):
+            self.call_with_transport(handler)
+        self.assertEqual(len(requests), 2)
+        self.assertEqual(self.retry_sleep.call_count, 1)
 
     def test_missing_key_is_handled_before_network(self):
         with self.assertRaisesRegex(TutorServiceError, "chưa sẵn sàng"):

@@ -79,8 +79,11 @@ Nếu đã gửi được tin nhắn nhưng gặp lỗi, xem mã hỗ trợ tron
 | G404 | Không tìm thấy mô hình/tài nguyên | `GEMINI_MODEL` và các mô hình được phép dùng trong dự án |
 | G400 | Yêu cầu bị từ chối | Cấu hình khóa, tên mô hình và tính năng Structured Output |
 | G429 | Hết hạn mức hoặc quá nhiều lượt gọi | Hạn mức của dự án và thời gian thử lại |
+| G503 | Dịch vụ AI tạm quá tải hoặc gián đoạn | Ứng dụng đã tự thử lại; chờ một lúc rồi gửi lại bài, không cần thay khóa chỉ vì mã này |
 
-Log máy chủ chỉ ghi `Gemini request failed (HTTP ...)`, không ghi khóa, URL yêu cầu hoặc bài viết. Khi cần hỗ trợ, chỉ chia sẻ mã lỗi; không gửi khóa hoặc ảnh chụp nội dung Secrets.
+Với lỗi máy chủ tạm thời `500`, `502`, `503`, `504`, ứng dụng tự thử lại tối đa hai lần (ba lần gửi), chờ khoảng 1 rồi 2 giây kèm độ lệch ngẫu nhiên nhỏ. Giữ nguyên mô hình, bài viết và JSON Schema; không cập nhật phiên học cho đến khi nhận phản hồi hợp lệ. Không thử lại lỗi cấu hình/quyền truy cập hoặc `429` vì có thể đã hết hạn mức. Nếu vẫn lỗi, bản nháp và nội dung chưa gửi được giữ để sao chép gửi lại. Cơ chế này giúp vượt gián đoạn ngắn, không bảo đảm xử lý được khi Google còn quá tải. Tham khảo [hướng dẫn retry chính thức của Gemini](https://aistudio.google.com/docs/troubleshooting#retry-strategy).
+
+Log máy chủ chỉ ghi mã HTTP và số lần thử lại, không ghi khóa, URL yêu cầu, bài viết hoặc exception thô. Retry mặc định của SDK được tắt để tránh log thông báo lỗi thô; ứng dụng quản lý retry có giới hạn. Khi cần hỗ trợ, chỉ chia sẻ mã lỗi; không gửi khóa hoặc ảnh chụp nội dung Secrets.
 
 Nếu `gemini-3.8-flash` trả `404`, ứng dụng giữ đúng lựa chọn và trả `G404` để chủ ứng dụng kiểm tra quyền truy cập. Không tự hạ xuống Flash-Lite. Với một tên mô hình tùy chỉnh khác bị lỗi `404`, ứng dụng đọc tối đa 200 mục từ `models.list` bằng chính khóa máy chủ, chỉ khôi phục sang `gemini-3.8-flash` nếu API xác nhận mô hình này có trong danh sách và hỗ trợ `generateContent`. Chỉ thử khôi phục một lần, giữ nguyên bài viết và JSON Schema; không đổi mô hình khi gặp `401`, `403`, `429`. Dòng log chuyển mô hình chỉ ghi tên mặc định cố định, không ghi khóa.
 
