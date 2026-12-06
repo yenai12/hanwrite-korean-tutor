@@ -6,12 +6,14 @@ from pathlib import Path
 import streamlit as st
 
 from exporter import export_session
+from assessment import deduction_rows, format_score, total_score
+from models import CRITERION_MAXIMA
 from gemini_service import TutorServiceError, get_tutor_response
-from rendering import character_counts, sanitize_diff, sentence_count
+from rendering import character_counts, highlight_suspicions, sentence_count
 from settings import ServerSettings, load_server_settings
 from topics import LEVELS, TOPIC_BY_ID, TOPIC_GROUPS
 from workflow import (LearningSession, STAGE_NAMES, WRITING_TYPES, Stage, apply_control_request,
-                      apply_response, upgrade_session)
+                      apply_response, default_assignment, upgrade_session)
 
 BASE_DIR = Path(__file__).resolve().parent
 
@@ -47,6 +49,11 @@ def sidebar():
         writing_type = st.selectbox("Dạng bài", WRITING_TYPES, key="selected_writing_type")
         topic = TOPIC_BY_ID[topic_id]
         st.caption(topic.description)
+        with st.expander("Câu hỏi / Đề bài", expanded=False):
+            assignment = st.text_area("Đề bài để đối chiếu khi chấm", value=default_assignment(topic_id, writing_type),
+                                      key=f"assignment_{topic_id}_{writing_type}", max_chars=3000,
+                                      help="Mỗi câu hỏi của đề viết trên một dòng. Đổi đề mở phiên học mới.")
+        assignment = assignment.strip() or default_assignment(topic_id, writing_type)
         if topic.unit_number is not None:
             st.markdown("#### Mục tiêu tiểu bài")
             for goal in topic.learning_goals:
@@ -64,14 +71,19 @@ def sidebar():
         for word in topic.vocabulary:
             st.markdown(f"**{word.word}** · {word.meaning}")
         st.divider()
+        with st.expander("Rubric chấm bài · 4,5 điểm"):
+            st.write("1. Phù hợp câu hỏi/đề bài: có → chấm tiếp; không → dừng chấm.")
+            st.write("2. Nội dung /1,5: rất phong phú 1,5 (ít nhất 3 ý phù hợp cho mỗi câu hỏi); phong phú 0,8–1,2; không phong phú lắm 0,3–0,7; không phong phú 0–0,2.")
+            st.write("3. Liên kết /1: mạch lạc và ít nhất 90% liên từ dùng tự nhiên, đúng logic → 1; trung bình → 0,5; không có liên từ → 0.")
+            st.write("4. Độ chính xác /2: trừ 0,1 cho mỗi vị trí lỗi từ vựng/chính tả/giãn chữ; trừ 0,2 cho mỗi lỗi ngữ pháp hoặc sai ngữ cảnh; điểm thấp nhất 0.")
         reset = st.button("Bắt đầu lại phiên học mới", width="stretch")
-        st.caption("Đổi chủ đề, tiểu bài, trình độ hoặc dạng bài sẽ mở phiên mới. Hãy tải phiếu trước nếu muốn giữ bài.")
+        st.caption("Đổi chủ đề, tiểu bài, trình độ, dạng bài hoặc đề bài sẽ mở phiên mới. Hãy tải phiếu trước nếu muốn giữ bài.")
         with st.expander("Cách học cùng hanwrite"):
             st.write("Chọn chủ đề, tiểu bài và dạng bài. Chia sẻ ý tưởng hoặc viết một/nhiều câu theo điều bạn muốn nói. Gia sư sẽ hỏi tiếp, giúp phát triển ý và giữ dàn ý của bạn.")
             st.write("Gõ **ghép bài** khi muốn sắp xếp bản nháp, **viết tiếp** để phát triển thêm, **chấm bài** khi muốn nhận đánh giá. Bạn tự quyết định độ dài và lúc hoàn thiện.")
             st.write("Gửi **Bản mới:** kèm toàn bộ bài để thay bản nháp, hoặc **Chấm bài:** kèm bài mới để đánh giá bản đó. Bạn có thể sửa tiếp sau khi chấm.")
             st.caption("Đây là hoạt động luyện viết dành cho người học TOPIK I; không phải phần thi viết chính thức của TOPIK I.")
-    return topic, level, writing_type, reset
+    return topic, level, writing_type, assignment, reset
 
 
 def render_header(session):
@@ -86,6 +98,8 @@ def render_header(session):
     st.markdown('<div class="lesson-path" aria-label="Tiến trình phiên học">' + "".join(items) + '</div>', unsafe_allow_html=True)
     progress = (int(session.stage) - 1) / 3
     st.progress(progress, text=f"Bước {int(session.stage)}/4 · {STAGE_NAMES[session.stage - 1]}")
+    st.markdown("**Đề bài:**")
+    st.text(session.assignment_prompt)
     topic = TOPIC_BY_ID[session.topic_id]
     if topic.unit_number is not None:
         goals = "".join(f"<li>{escape(goal)}</li>" for goal in topic.learning_goals)
@@ -100,10 +114,11 @@ def render_header(session):
 
 def render_message(message):
     with st.chat_message(message.role, avatar="🌿" if message.role == "assistant" else "✍️"):
-        st.markdown(message.content)
-        if message.diff_html:
-            st.markdown('<div class="diff-legend">Phần bỏ: đỏ gạch ngang · Phần sửa: nền xanh</div>'
-                        f'<div class="diff-view">{sanitize_diff(message.diff_html)}</div>', unsafe_allow_html=True)
+        concerns = getattr(message, "authorship_concerns", [])
+        if message.role == "user" and concerns:
+            st.markdown(f'<div class="draft-text">{highlight_suspicions(message.content, concerns)}</div>', unsafe_allow_html=True)
+        else:
+            st.markdown(message.content)
         for error in message.errors:
             st.caption(f"{error.category} · {error.original} → {error.correction}: {error.explanation}")
 
@@ -122,6 +137,8 @@ def render_chat(session, settings: ServerSettings):
                                   disabled=not bool(settings.api_key))
     if not settings.api_key:
         st.info("Gia sư chưa sẵn sàng. Bạn vẫn có thể xem và chọn bài học; vui lòng quay lại sau.")
+    elif session.final_response and not session.final_response.task_relevance.on_topic:
+        st.caption("Bài vừa gửi chưa phù hợp đề nên đã dừng chấm. Bạn có thể gửi lại bài đúng đề.")
     elif session.final_response:
         st.caption("Đã có đánh giá bên phải. Bạn vẫn có thể sửa hoặc phát triển thêm rồi yêu cầu chấm lại.")
     else:
@@ -188,15 +205,35 @@ def render_draft(session):
                    f"Tiểu bài này có {target_count} mục tiêu để thử sức.")
 
     if session.final_response:
-        st.markdown("### Đánh giá bản viết hiện tại")
-        st.metric("Tổng điểm", f"{sum(score.score for score in session.final_response.scores)}/100")
-        for score in session.final_response.scores:
-            st.progress(score.score / 25, text=f"{score.criterion}: {score.score}/25")
-            st.caption(score.comment)
-        with st.expander("Bản tham khảo tự nhiên hơn · TOPIK I", expanded=True):
-            st.write(session.final_response.reference_paragraph)
-        with st.expander("Bài gốc được đánh giá"):
-            st.write(session.final_original)
+        response = session.final_response
+        st.markdown("### Đánh giá theo rubric giáo viên")
+        if not response.task_relevance.on_topic:
+            st.warning("Không phù hợp đề bài — Dừng chấm.")
+            st.write(response.task_relevance.reason)
+        else:
+            st.success("Phù hợp đề bài — Chấm tiếp.")
+            st.write(response.task_relevance.reason)
+            st.metric("Tổng điểm", f"{format_score(total_score(response.scores))}/4,5")
+            for score in response.scores:
+                maximum = CRITERION_MAXIMA[score.criterion]
+                st.progress(score.score / maximum, text=f"{score.criterion}: {format_score(score.score)}/{format_score(maximum)}")
+                st.caption(score.comment)
+            with st.expander("Chi tiết trừ điểm độ chính xác"):
+                rows = deduction_rows(session.final_original, response.errors)
+                if not rows:
+                    st.write("Không có lỗi: 2 điểm.")
+                for _, amount, error in rows:
+                    st.write(f"−{format_score(float(amount))} · {error.category} · {error.original} → {error.correction}")
+                    st.caption(error.explanation)
+            with st.expander("Bản tham khảo tự nhiên hơn · TOPIK I", expanded=True):
+                st.text(response.reference_paragraph)
+        st.markdown("#### Bài gốc được xem xét")
+        st.markdown(f'<div class="draft-text">{highlight_suspicions(session.final_original, response.authorship_concerns)}</div>', unsafe_allow_html=True)
+        st.caption("Vàng: câu có dấu hiệu cần trao đổi về hỗ trợ AI. Đây không phải kết luận tác giả và không tự trừ điểm.")
+        for concern in response.authorship_concerns:
+            st.write(f"Cần xem lại: {concern.reason}")
+        if not response.authorship_concerns:
+            st.caption("Không có câu được đánh dấu trong lượt này; điều này không xác nhận nguồn gốc bài viết.")
 
 
 def render_notebook(session):
@@ -236,7 +273,7 @@ def render_tracker(session):
         render_draft(session)
     with notebook_tab:
         render_notebook(session)
-    if session.sentences:
+    if session.sentences or session.final_response:
         st.divider()
         st.caption("Mang bài viết và kiến thức đã học về ôn lại." if session.final_response else
                    "Bạn có thể lưu phiếu tạm thời. Gõ chấm bài khi muốn nhận điểm và bản tham khảo.")
@@ -256,12 +293,12 @@ def main():
     # Xóa dữ liệu của ô nhập khóa ở phiên bản cũ nếu người dùng còn giữ phiên mở.
     st.session_state.pop("gemini_api_key", None)
     settings = load_server_settings(BASE_DIR / ".env", st.secrets)
-    topic, level, writing_type, reset = sidebar()
+    topic, level, writing_type, assignment, reset = sidebar()
     session = st.session_state.get("lesson")
     if session is not None:
         session = upgrade_session(session)
-    if session is None or session.topic_id != topic.id or session.level != level or session.writing_type != writing_type or reset:
-        session = LearningSession.new(topic.id, level, writing_type)
+    if session is None or session.topic_id != topic.id or session.level != level or session.writing_type != writing_type or session.assignment_prompt != assignment or reset:
+        session = LearningSession.new(topic.id, level, writing_type, assignment)
         st.session_state.lesson = session
         st.session_state.pop("service_error", None)
         st.session_state.pop("failed_submission", None)

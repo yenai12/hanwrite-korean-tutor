@@ -4,9 +4,66 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-ErrorCategory = Literal["Tiểu từ", "Chia đuôi câu", "Chính tả", "Giãn chữ"]
-Criterion = Literal["Hoàn thành đề bài", "Ngữ pháp & Tiểu từ", "Từ vựng", "Chính tả & Giãn chữ"]
-CRITERIA = ("Hoàn thành đề bài", "Ngữ pháp & Tiểu từ", "Từ vựng", "Chính tả & Giãn chữ")
+ErrorCategory = Literal["Tiểu từ", "Chia đuôi câu", "Ngữ pháp", "Ngữ cảnh", "Từ vựng", "Chính tả", "Giãn chữ"]
+Criterion = Literal["Nội dung", "Liên kết", "Độ chính xác"]
+CRITERIA = ("Nội dung", "Liên kết", "Độ chính xác")
+CRITERION_MAXIMA = {"Nội dung": 1.5, "Liên kết": 1.0, "Độ chính xác": 2.0}
+
+
+class TextEvidence(BaseModel):
+    quote: str = Field(min_length=1, description="Trích nguyên văn trong bài gốc, không sửa chữ.")
+    occurrence: int = Field(default=1, ge=1, description="Lần xuất hiện của trích dẫn trong bài gốc, đếm từ 1.")
+
+
+class IdeaEvidence(TextEvidence):
+    description: str
+
+
+class QuestionReview(BaseModel):
+    question_number: int = Field(ge=1)
+    ideas: list[IdeaEvidence]
+
+
+class ContentReview(BaseModel):
+    band: Literal["Rất phong phú", "Phong phú", "Không phong phú lắm", "Không phong phú"]
+    score: float = Field(ge=0, le=1.5, multiple_of=0.1)
+    questions: list[QuestionReview]
+    comment: str
+
+
+class ConnectorUse(TextEvidence):
+    quote: str = Field(min_length=1, description="Chỉ trích đúng từ/cụm liên từ như 그리고, không trích cả câu.")
+    appropriate: bool
+    explanation: str
+
+
+class CohesionReview(BaseModel):
+    coherent: bool
+    connectors: list[ConnectorUse]
+    comment: str
+
+
+class TaskRelevance(BaseModel):
+    on_topic: bool
+    reason: str = Field(min_length=1, description="Đối chiếu đề bài cố định và nội dung thực tế, không dùng lỗi ngữ pháp để kết luận sai đề.")
+
+
+class RubricAssessment(BaseModel):
+    content: ContentReview | None = None
+    cohesion: CohesionReview | None = None
+    accuracy_comment: str = ""
+
+
+class AuthorshipConcern(TextEvidence):
+    basis: Literal["Trùng bài tham khảo của gia sư", "Học sinh tự khai dùng AI", "Dấu vết công cụ AI"]
+    evidence: str = Field(description="Căn cứ nguyên văn từ bài tham khảo cũ, lời tự khai hoặc dấu vết công cụ; không dựa vào văn hay/ít lỗi.")
+    reason: str
+
+
+class TutorReference(BaseModel):
+    text: str
+    student_original: str
+    corrected: str
 
 
 class VocabItem(BaseModel):
@@ -27,11 +84,12 @@ class WritingError(BaseModel):
     original: str
     correction: str
     explanation: str
+    occurrence: int = Field(default=1, ge=1)
 
 
 class CriterionScore(BaseModel):
     criterion: Criterion
-    score: int = Field(ge=0, le=25)
+    score: float = Field(ge=0, le=2, multiple_of=0.1)
     comment: str
 
 
@@ -43,7 +101,7 @@ class OutlineItem(BaseModel):
 
 class TutorResponse(BaseModel):
     reply_markdown: str = Field(description="Phản hồi thân thiện bằng tiếng Việt; không tự đặt câu hỏi tiếp theo.")
-    diff_html: str = Field(description="Trả chuỗi rỗng; ứng dụng tự tính diff an toàn từ bản gốc và bản sửa.")
+    diff_html: str = Field(description="Trả chuỗi rỗng; lỗi ngôn ngữ giải thích bằng chữ, ứng dụng chỉ bôi vàng câu nghi vấn có căn cứ.")
     corrected_sentence: str = Field(description="Phần viết đã sửa: một/nhiều câu, một/nhiều đoạn; giữ ngắt đoạn. Rỗng nếu chưa có bài viết.")
     matched_grammars: list[str] = Field(description="Tên chính xác mục tiêu đã dùng ĐÚNG trong câu gốc, không tính phần AI thêm.")
     strengths: list[str] = Field(description="Ưu điểm cụ thể, trích dẫn chính xác từ/cụm từ người học thực sự viết.")
@@ -53,7 +111,7 @@ class TutorResponse(BaseModel):
     # Các trường bổ sung giúp ứng dụng lưu lỗi và điểm mà không parse Markdown.
     accepted: bool = Field(description="Chỉ true nếu bài đúng loại yêu cầu, có tiếng Hàn và bám chủ đề; sai ngữ pháp vẫn nhận để sửa.")
     errors: list[WritingError]
-    scores: list[CriterionScore] = Field(description="Chỉ khi học sinh yêu cầu chấm bài: đúng 4 tiêu chí, mỗi tiêu chí /25; lúc khác trả [].")
+    scores: list[CriterionScore] = Field(default_factory=list, description="Trả []; ứng dụng tự tính ba điểm thành phần theo rubric 4,5 từ assessment và errors.")
     reference_paragraph: str = Field(description="Bài tham khảo khi chấm bài, có thể nhiều đoạn, giới hạn TOPIK I; lúc khác rỗng.")
     next_question: str = Field(default="", description="Một câu hỏi gợi mở tiếng Việt, có thể kèm tiếng Hàn, dựa trên ý học sinh vừa chia sẻ.")
     outline: list[OutlineItem] = Field(default_factory=list, description="Dàn ý theo mạch học sinh chọn, mỗi ý có trích dẫn làm căn cứ.")
@@ -61,3 +119,6 @@ class TutorResponse(BaseModel):
     readiness_reason: str = Field(default="", description="Nhận xét ngắn về mạch ý, phần đã rõ và phần có thể phát triển thêm.")
     draft_action: Literal["append", "replace_last", "replace_all"] = Field(
         default="append", description="append khi thêm ý; replace_last khi sửa phần cuối; replace_all khi học sinh gửi bản thay toàn bài.")
+    task_relevance: TaskRelevance | None = None
+    assessment: RubricAssessment | None = Field(default=None, description="Chỉ phân tích điểm khi yêu cầu chấm và đúng đề; sai đề dừng ngay, trả null.")
+    authorship_concerns: list[AuthorshipConcern] = Field(default_factory=list, description="Chỉ câu nguyên văn có căn cứ cụ thể cần xem lại; không khẳng định tác giả, không dùng để trừ điểm.")

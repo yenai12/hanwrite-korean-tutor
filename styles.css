@@ -53,6 +53,7 @@ p, li, [data-testid="stMarkdownContainer"] { line-height: 1.65; }
 .paper-korean { color: #75988a; font-size: .82rem; margin-bottom: .3rem; }
 .draft-text { font-size: 1.14rem; line-height: 2.1; overflow-wrap: anywhere; color: #294638;
   min-height: 135px; padding: .6rem 0 1rem; white-space: pre-wrap; }
+.ai-suspect { background: #fff0a6; color: inherit; padding: .08em .12em; border-radius: .15em; }
 .empty-draft { min-height: 155px; display: flex; flex-direction: column; justify-content: center;
   align-items: center; text-align: center; color: #697d72; padding: 1rem .5rem; }
 .empty-draft .empty-glyph { color: #bdd1c4; font-size: 2.7rem; margin-bottom: .5rem; }

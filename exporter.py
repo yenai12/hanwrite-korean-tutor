@@ -7,11 +7,14 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from docx import Document
 from docx.enum.table import WD_TABLE_ALIGNMENT, WD_CELL_VERTICAL_ALIGNMENT
+from docx.enum.text import WD_COLOR_INDEX
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Inches, Pt, RGBColor
 
-from rendering import character_counts, sentence_count
+from assessment import deduction_rows, format_score, total_score
+from models import CRITERION_MAXIMA
+from rendering import character_counts, highlighted_parts, sentence_count
 from topics import TOPIC_BY_ID
 from workflow import LearningSession
 
@@ -83,14 +86,21 @@ def _table(doc, headers, rows, widths):
     return table
 
 
-def _writing(doc, text):
+def _writing(doc, text, concerns=()):
     """Giữ các đoạn thực trong Word thay vì dồn cả bài vào một paragraph."""
-    for paragraph in re.split(r"\n\s*\n", text.strip()):
-        doc.add_paragraph(paragraph)
+    paragraph = doc.add_paragraph()
+    for part, marked in highlighted_parts(text.strip(), concerns):
+        for piece in re.split(r"(\n\s*\n)", part):
+            if re.fullmatch(r"\n\s*\n", piece):
+                paragraph = doc.add_paragraph()
+            elif piece:
+                run = paragraph.add_run(piece)
+                if marked:
+                    run.font.highlight_color = WD_COLOR_INDEX.YELLOW
 
 
 def export_session(session: LearningSession) -> bytes:
-    if not session.sentences:
+    if not session.sentences and not session.final_response:
         raise ValueError("Cần có phần viết đã được nhận xét để xuất phiếu.")
     topic = TOPIC_BY_ID[session.topic_id]
     doc = Document()
@@ -127,6 +137,7 @@ def export_session(session: LearningSession) -> bytes:
         doc.add_paragraph(f"Tiểu bài {topic.lesson_number}: {topic.lesson_title}")
     doc.add_paragraph(f"Trình độ: {session.level} (TOPIK I). Ngày học: {today:%d/%m/%Y}.")
     doc.add_paragraph(f"Dạng bài: {session.writing_type}.")
+    doc.add_paragraph(f"Đề bài: {session.assignment_prompt}")
     doc.add_paragraph("Đã đánh giá bản viết hiện tại; học sinh có thể tiếp tục chỉnh sửa." if session.final_response else
                       f"Phiếu tạm thời: bản nháp có khoảng {sentence_count(session.paragraph)} câu. Chưa chấm bài.")
     if topic.unit_number is not None:
@@ -138,28 +149,42 @@ def export_session(session: LearningSession) -> bytes:
 
     doc.add_heading("Bài viết của học sinh", 1)
     original = session.final_original or session.student_draft
-    _writing(doc, original)
-    doc.add_heading("Bản đã sửa", 1)
-    _writing(doc, session.paragraph)
-    with_spaces, without_spaces = character_counts(session.paragraph)
-    doc.add_paragraph(f"Ký tự bản đã sửa: {with_spaces} có khoảng trắng; {without_spaces} không có khoảng trắng.")
-
-    doc.add_heading("Bản tham khảo tự nhiên hơn", 1)
-    _writing(doc, session.final_response.reference_paragraph if session.final_response else
-             "Chưa có bản tham khảo. Yêu cầu chấm bài khi bạn muốn nhận đánh giá và bản tham khảo đúng trình độ.")
+    response = session.final_response
+    concerns = response.authorship_concerns if response else []
+    _writing(doc, original, concerns)
+    if concerns:
+        doc.add_paragraph("Vàng: câu có dấu hiệu cần trao đổi về hỗ trợ AI; không kết luận tác giả và không tự trừ điểm.")
+        for item in concerns:
+            doc.add_paragraph(item.reason, style="List Bullet")
+    stopped = response is not None and not response.task_relevance.on_topic
+    if not stopped:
+        doc.add_heading("Bản đã sửa", 1)
+        _writing(doc, session.paragraph)
+        with_spaces, without_spaces = character_counts(session.paragraph)
+        doc.add_paragraph(f"Ký tự bản đã sửa: {with_spaces} có khoảng trắng; {without_spaces} không có khoảng trắng.")
+        doc.add_heading("Bản tham khảo tự nhiên hơn", 1)
+        _writing(doc, response.reference_paragraph if response else
+                 "Chưa có bản tham khảo. Yêu cầu chấm bài khi bạn muốn nhận đánh giá và bản tham khảo đúng trình độ.")
 
     if session.outline:
         doc.add_heading("Mạch ý của học sinh", 1)
         for item in session.outline:
             doc.add_paragraph(f"{item.heading}: {item.idea}", style="List Bullet")
 
-    if session.final_response:
+    if response:
         doc.add_heading("Đánh giá bài viết", 1)
-        total = sum(item.score for item in session.final_response.scores)
-        doc.add_paragraph(f"Tổng điểm: {total}/100. Mỗi tiêu chí tối đa 25 điểm.")
-        _table(doc, ("Tiêu chí", "Điểm", "Nhận xét"),
-               [(item.criterion, f"{item.score}/25", item.comment) for item in session.final_response.scores],
-               (2.0, 0.65, 3.85))
+        doc.add_paragraph("Không phù hợp đề bài — Dừng chấm." if stopped else "Phù hợp đề bài — Chấm tiếp.")
+        doc.add_paragraph(response.task_relevance.reason)
+        if not stopped:
+            doc.add_paragraph(f"Tổng điểm: {format_score(total_score(response.scores))}/4,5.")
+            _table(doc, ("Tiêu chí", "Điểm", "Nhận xét"),
+                   [(item.criterion, f"{format_score(item.score)}/{format_score(CRITERION_MAXIMA[item.criterion])}", item.comment)
+                    for item in response.scores], (1.8, 1.0, 3.7))
+            doc.add_heading("Chi tiết trừ điểm độ chính xác", 2)
+            for _, amount, error in deduction_rows(original, response.errors):
+                doc.add_paragraph(f"−{format_score(float(amount))}: {error.category}, {error.original} → {error.correction}. {error.explanation}", style="List Bullet")
+            if not response.errors:
+                doc.add_paragraph("Không có lỗi: 2 điểm.")
 
     doc.add_heading("Điểm sáng của bài", 1)
     for item in session.strengths:
@@ -167,7 +192,7 @@ def export_session(session: LearningSession) -> bytes:
     if not session.strengths:
         doc.add_paragraph("Chưa có nhận xét được ghi nhận.")
 
-    doc.add_heading("Các lỗi cần lưu ý", 1)
+    doc.add_heading("Các lỗi đã ghi nhận trong phiên", 1)
     if session.errors:
         for error in session.errors:
             paragraph = doc.add_paragraph()

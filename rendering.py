@@ -5,6 +5,8 @@ from difflib import SequenceMatcher
 from html import escape
 from html.parser import HTMLParser
 
+from assessment import evidence_span
+
 
 class _DiffSanitizer(HTMLParser):
     def __init__(self):
@@ -66,3 +68,21 @@ def contains_hangul(text: str) -> bool:
 
 def sentence_count(text: str) -> int:
     return len([piece for piece in re.split(r"[.!?。！？\n]+", text.strip()) if contains_hangul(piece)])
+
+
+def highlighted_parts(text, concerns):
+    spans = sorted({span for item in concerns
+                    if (span := evidence_span(text, item.quote, item.occurrence)) is not None})
+    cursor = 0
+    for start, end in spans:
+        if start < cursor:
+            continue
+        yield text[cursor:start], False
+        yield text[start:end], True
+        cursor = end
+    yield text[cursor:], False
+
+
+def highlight_suspicions(text, concerns):
+    return "".join(f'<mark class="ai-suspect">{escape(part)}</mark>' if marked else escape(part)
+                   for part, marked in highlighted_parts(text, concerns))

@@ -6,7 +6,8 @@ from zipfile import ZipFile
 from docx import Document
 
 from exporter import export_session
-from models import CRITERIA, CriterionScore, OutlineItem, TutorResponse, VocabItem, WordRelation, WritingError
+from models import (CohesionReview, ConnectorUse, ContentReview, IdeaEvidence, OutlineItem, QuestionReview,
+                    RubricAssessment, TaskRelevance, TutorResponse, VocabItem, WordRelation, WritingError)
 from prompts import build_context
 from rendering import character_counts, make_diff, sanitize_diff
 from topics import LEVELS, TOPICS
@@ -18,7 +19,8 @@ SENTENCES = ("저는 민수예요.", "저는 하노이에 살아요.", "저는 �
 PARAGRAPH = "저는 민수예요. 저는 하노이에 살아요. 그리고 저는 학생이에요. 한국어를 배우고 싶어요."
 
 
-def feedback(corrected=SENTENCES[0], *, final=False, **changes):
+def feedback(corrected=SENTENCES[0], *, final=False, source=None, **changes):
+    source = corrected if source is None else source
     values = dict(
         reply_markdown='Bạn dùng “저는” đúng để giới thiệu bản thân.',
         diff_html="<del>untrusted</del>", corrected_sentence=corrected,
@@ -28,8 +30,16 @@ def feedback(corrected=SENTENCES[0], *, final=False, **changes):
         synonyms_antonyms=[WordRelation(original_word="좋다", synonyms=["괜찮다"],
                                          antonyms=["나쁘다"], usage_tip="Chọn từ theo ngữ cảnh, không thay mọi trường hợp.")],
         next_stage=4, accepted=True, errors=[],
-        scores=[CriterionScore(criterion=name, score=20, comment="Bài thể hiện rõ ý.") for name in CRITERIA] if final else [],
+        scores=[],
         reference_paragraph=PARAGRAPH if final else "",
+        task_relevance=TaskRelevance(on_topic=True, reason="Bài trả lời đề giới thiệu bản thân."),
+        assessment=RubricAssessment(
+            content=ContentReview(band="Phong phú", score=1.0, comment="Có thông tin giới thiệu.",
+                                  questions=[QuestionReview(question_number=1, ideas=[IdeaEvidence(quote=source, description="Giới thiệu bản thân")] if source else [])]),
+            cohesion=CohesionReview(coherent=True, connectors=[ConnectorUse(quote="그리고", occurrence=i + 1, appropriate=True,
+                                    explanation="Nối thông tin phù hợp.") for i in range(source.count("그리고"))], comment="Các ý liên quan."),
+            accuracy_comment="Đánh giá trên bài gốc.",
+        ) if final else None,
     )
     values.update(changes)
     return TutorResponse(**values)
@@ -113,7 +123,7 @@ class WorkflowTests(unittest.TestCase):
     def test_summary_requires_all_scores_and_reference(self):
         session = assembly_session()
         with self.assertRaises(ResponseContractError):
-            apply_response(session, "Chấm bài:\n" + PARAGRAPH, feedback(PARAGRAPH, final=True, scores=[]))
+            apply_response(session, "Chấm bài:\n" + PARAGRAPH, feedback(PARAGRAPH, final=True, assessment=None))
         with self.assertRaises(ResponseContractError):
             apply_response(session, "Chấm bài:\n" + PARAGRAPH, feedback(PARAGRAPH, final=True, reference_paragraph=""))
         self.assertEqual(session.stage, Stage.ASSEMBLY)
@@ -123,7 +133,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(session.stage, Stage.SUMMARY)
         self.assertEqual(session.student_draft, PARAGRAPH)
         self.assertEqual(session.final_original, PARAGRAPH)
-        self.assertEqual(sum(score.score for score in session.final_response.scores), 80)
+        self.assertEqual(sum(score.score for score in session.final_response.scores), 4.0)
         updated = apply_response(session, "매일 공부해요.", feedback("매일 공부해요."))
         self.assertEqual(updated.stage, Stage.SENTENCES)
         self.assertIsNone(updated.final_response)
@@ -187,7 +197,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertTrue(context["grading_requested"])
         self.assertEqual(context["submitted_text"], original)
         self.assertEqual(context["current_corrected_draft"], corrected)
-        updated = apply_response(session, "chấm bài", feedback(corrected, final=True))
+        updated = apply_response(session, "chấm bài", feedback(corrected, final=True, source=original))
         self.assertEqual(updated.final_original, original)
         self.assertNotIn("chấm bài", updated.messages[-1].diff_html)
 
@@ -264,15 +274,16 @@ class ExportTests(unittest.TestCase):
 
     def test_final_export_contains_scores_errors_and_notebook(self):
         session = assembly_session()
-        response = feedback(PARAGRAPH, final=True, errors=[WritingError(
+        original = PARAGRAPH.replace("학생이에요", "학생 이에요")
+        response = feedback(PARAGRAPH, final=True, source=original, errors=[WritingError(
             category="Giãn chữ", original="학생 이에요", correction="학생이에요", explanation="Viết liền danh từ với 이에요.")])
-        session = apply_response(session, "Chấm bài:\n" + PARAGRAPH, response)
+        session = apply_response(session, "Chấm bài:\n" + original, response)
         data = export_session(session)
         doc = Document(BytesIO(data))
         self.assertEqual(len(doc.tables), 3)
         text = "\n".join(paragraph.text for paragraph in doc.paragraphs)
         text += "\n".join(cell.text for table in doc.tables for row in table.rows for cell in row.cells)
-        for expected in ["80/100", "Giãn chữ", "학생이에요", "이름", "괜찮다", "나쁘다", "Mẹo sử dụng"]:
+        for expected in ["3,9/4,5", "Giãn chữ", "학생이에요", "이름", "괜찮다", "나쁘다", "Mẹo sử dụng"]:
             self.assertIn(expected, text)
 
     def test_essay_export_retains_multiple_native_paragraphs_and_outline(self):

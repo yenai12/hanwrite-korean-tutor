@@ -7,6 +7,7 @@ from zipfile import ZipFile
 from streamlit.testing.v1 import AppTest
 
 from gemini_service import TutorServiceError
+from models import AuthorshipConcern, TaskRelevance, WritingError
 from exporter import export_session
 from workflow import Stage, WRITING_TYPES, is_final_request, submission_text
 from test_workflow import PARAGRAPH, SENTENCES, feedback
@@ -67,7 +68,7 @@ class AppTests(unittest.TestCase):
         self.assertEqual(app.session_state.lesson.stage, Stage.SUMMARY)
         self.assertFalse(app.chat_input[0].disabled)
         self.assertEqual(len(app.get("download_button")), 1)
-        self.assertEqual(app.metric[0].value, "80/100")
+        self.assertEqual(app.metric[0].value, "4,0/4,5")
         with ZipFile(BytesIO(export_session(app.session_state.lesson))) as document:
             for member in document.namelist():
                 self.assertNotIn(b"server-only-test-secret", document.read(member))
@@ -89,7 +90,7 @@ class AppTests(unittest.TestCase):
             self.assertTrue(any("8 câu" in item.value for item in app.markdown))
             app.chat_input[0].set_value("chấm bài").run()
             self.assertEqual(app.session_state.lesson.final_original, essay)
-            self.assertEqual(app.metric[0].value, "80/100")
+            self.assertEqual(app.metric[0].value, "3,0/4,5")
             app.chat_input[0].set_value("Bản mới:\n" + SENTENCES[0]).run()
             self.assertFalse(app.exception)
             self.assertIsNone(app.session_state.lesson.final_response)
@@ -104,6 +105,44 @@ class AppTests(unittest.TestCase):
         self.assertFalse(app.exception)
         self.assertFalse(app.session_state.lesson.sentences)
         self.assertEqual(app.session_state.lesson.stage, Stage.IDEAS)
+
+    def test_off_topic_grading_stops_without_metric_and_can_export_explanation(self):
+        app = self.open_app()
+        response = feedback("", accepted=False, task_relevance=TaskRelevance(on_topic=False,
+                            reason="Đề giới thiệu bản thân, bài đang chỉ hướng dẫn nấu ăn."))
+        with patch("gemini_service.get_tutor_response", return_value=response):
+            app.chat_input[0].set_value("Chấm bài:\n김밥을 만들어요.").run()
+        self.assertFalse(app.exception)
+        self.assertEqual(len(app.metric), 0)
+        self.assertTrue(any("Dừng chấm" in item.value for item in app.warning))
+        self.assertFalse(app.session_state.lesson.sentences)
+        self.assertEqual(len(app.get("download_button")), 1)
+
+    def test_only_grounded_ai_sentence_is_yellow_and_grammar_errors_stay_plain(self):
+        app = self.open_app()
+        first = "AI 언어 모델로서 저는 한국어를 공부하는 학생을 도와줄 수 있어요."
+        source = first + " 저는 학생 이에요."
+        corrected = source.replace("학생 이에요", "학생이에요")
+        response = feedback(corrected, source=source, final=True,
+            authorship_concerns=[AuthorshipConcern(quote=first, basis="Dấu vết công cụ AI",
+                                evidence="AI 언어 모델로서", reason="Dấu vết công cụ cần trao đổi thêm.")],
+            errors=[WritingError(category="Giãn chữ", original="학생 이에요", correction="학생이에요", explanation="Viết liền.")])
+        with patch("gemini_service.get_tutor_response", return_value=response):
+            app.chat_input[0].set_value("Chấm bài:\n" + source).run()
+        self.assertFalse(app.exception)
+        html = "\n".join(item.value for item in app.markdown)
+        self.assertIn(f'<mark class="ai-suspect">{first}</mark>', html)
+        self.assertNotIn('<mark class="ai-suspect">저는 학생 이에요.', html)
+        self.assertNotIn('class="diff-view"', html)
+        self.assertEqual(app.metric[0].value, "2,9/4,5")
+
+    def test_changing_assignment_starts_new_session_with_fixed_questions(self):
+        app = self.open_app()
+        previous = app.session_state.lesson.id
+        app.text_area[0].set_value("Bạn tên gì?\nBạn sống ở đâu?").run()
+        self.assertFalse(app.exception)
+        self.assertNotEqual(app.session_state.lesson.id, previous)
+        self.assertEqual(app.session_state.lesson.assignment_questions, ["Bạn tên gì?", "Bạn sống ở đâu?"])
 
     def test_api_failure_retains_user_text_and_draft(self):
         app = self.open_app()

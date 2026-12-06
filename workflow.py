@@ -7,8 +7,10 @@ from dataclasses import MISSING, dataclass, field, fields
 from enum import IntEnum
 from uuid import uuid4
 
-from models import CRITERIA, OutlineItem, TutorResponse, VocabItem, WordRelation, WritingError
-from rendering import contains_hangul, make_diff
+from assessment import calculate_scores
+from authorship import grounded_concerns
+from models import AuthorshipConcern, OutlineItem, TutorReference, TutorResponse, VocabItem, WordRelation, WritingError
+from rendering import contains_hangul
 from topics import TOPIC_BY_ID
 
 
@@ -30,6 +32,12 @@ ASSEMBLY_GUIDANCE = (
     "Nếu có bản mới, gửi **Chấm bài:** kèm toàn bộ bài ở bên dưới."
 )
 DEVELOP_QUESTION = "Bạn muốn bổ sung ý nào hoặc chỉnh sửa phần nào để bài thể hiện đúng điều mình muốn nói?"
+
+
+def default_assignment(topic_id, writing_type):
+    topic = TOPIC_BY_ID[topic_id]
+    goals = "; ".join(topic.learning_goals) if topic.unit_number is not None else topic.description
+    return f"Viết {writing_type.lower()} về {topic.unit_name or topic.name}. {goals}"
 
 
 def _normalize(text: str) -> str:
@@ -97,6 +105,7 @@ class ChatMessage:
     content: str
     diff_html: str = ""
     errors: list[WritingError] = field(default_factory=list)
+    authorship_concerns: list[AuthorshipConcern] = field(default_factory=list)
 
 
 @dataclass
@@ -126,10 +135,13 @@ class LearningSession:
     outline: list[OutlineItem] = field(default_factory=list)
     ready_to_compose: bool = False
     readiness_reason: str = ""
+    assignment_prompt: str = ""
+    ai_references: list[TutorReference] = field(default_factory=list)
 
     @classmethod
-    def new(cls, topic_id: str, level: str, writing_type: str = WRITING_TYPES[0]):
+    def new(cls, topic_id: str, level: str, writing_type: str = WRITING_TYPES[0], assignment_prompt: str = ""):
         session = cls(topic_id, level, writing_type=writing_type)
+        session.assignment_prompt = assignment_prompt.strip() or default_assignment(topic_id, writing_type)
         topic = TOPIC_BY_ID[topic_id]
         if topic.unit_number is not None:
             goals = "\n".join(f"- {goal}" for goal in topic.learning_goals)
@@ -150,6 +162,10 @@ class LearningSession:
         return session
 
     @property
+    def assignment_questions(self):
+        return [line.strip() for line in self.assignment_prompt.splitlines() if line.strip()]
+
+    @property
     def draft(self) -> str:
         return " ".join(part.corrected for part in self.sentences)
 
@@ -159,7 +175,7 @@ class LearningSession:
 
     @property
     def paragraph(self) -> str:
-        return self.final_response.corrected_sentence if self.final_response else self.draft
+        return self.final_response.corrected_sentence if self.final_response and self.final_response.accepted else self.draft
 
     @property
     def errors(self) -> list[WritingError]:
@@ -186,6 +202,13 @@ def upgrade_session(session: LearningSession) -> LearningSession:
                 setattr(session, item.name, deepcopy(item.default))
     if not session.current_question:
         session.current_question = DEVELOP_QUESTION if session.sentences else TOPIC_BY_ID[session.topic_id].questions[0].markdown()
+    if not session.assignment_prompt:
+        session.assignment_prompt = default_assignment(session.topic_id, session.writing_type)
+    # Phiên cũ dùng thang /100: giữ bài, yêu cầu chấm lại theo rubric mới.
+    if session.final_response and getattr(session.final_response, "task_relevance", None) is None:
+        session.final_response, session.final_original = None, ""
+        if session.stage == Stage.SUMMARY:
+            session.stage = Stage.ASSEMBLY
     return session
 
 
@@ -223,8 +246,18 @@ def apply_control_request(session: LearningSession, text: str) -> LearningSessio
 def validate_response(session: LearningSession, text: str, response: TutorResponse) -> None:
     if not response.reply_markdown.strip():
         raise ResponseContractError("Phản hồi hội thoại bị rỗng.")
-    if not is_final_request(text) and (response.scores or response.reference_paragraph.strip()):
+    if not is_final_request(text) and (response.scores or response.reference_paragraph.strip() or response.assessment is not None):
         raise ResponseContractError("Chưa có yêu cầu chấm bài từ học sinh.")
+    if response.accepted and response.task_relevance is None:
+        raise ResponseContractError("Thiếu bước kiểm tra phù hợp đề bài.")
+    if response.task_relevance is not None and not response.task_relevance.on_topic:
+        if response.accepted or response.corrected_sentence.strip() or response.errors:
+            raise ResponseContractError("Bài sai đề phải dừng chấm và sửa bài.")
+    if is_final_request(text):
+        try:
+            calculate_scores(submission_text(session, text), response, session.assignment_questions)
+        except ValueError as error:
+            raise ResponseContractError(str(error)) from None
     if not response.accepted:
         return
     source = submission_text(session, text)
@@ -237,8 +270,6 @@ def validate_response(session: LearningSession, text: str, response: TutorRespon
     if response.draft_action == "replace_last" and not session.sentences:
         raise ResponseContractError("Chưa có phần viết trước để thay thế.")
     if is_final_request(text):
-        if {score.criterion for score in response.scores} != set(CRITERIA) or len(response.scores) != 4:
-            raise ResponseContractError("Chưa đủ bốn tiêu chí chấm điểm.")
         if not contains_hangul(response.reference_paragraph):
             raise ResponseContractError("Thiếu bài tham khảo tiếng Hàn.")
 
@@ -257,14 +288,16 @@ def _merge_by(items, additions, attribute):
 def apply_response(session: LearningSession, text: str, response: TutorResponse) -> LearningSession:
     """Cập nhật nguyên tử; số câu không quyết định bước, AI không được tự chấm bài."""
     validate_response(session, text, response)
+    response = response.model_copy(deep=True)
     updated = deepcopy(session)
-    updated.messages.append(ChatMessage("user", text))
     source = submission_text(session, text)
+    learner_messages = [item.content for item in session.messages if item.role == "user"] + [text]
+    response.authorship_concerns = grounded_concerns(source, response.authorship_concerns, session.ai_references, learner_messages)
+    updated.messages.append(ChatMessage("user", text, authorship_concerns=response.authorship_concerns))
     intent, _ = split_submission(text)
     content, diff = response.reply_markdown.strip(), ""
     if response.accepted:
         corrected = response.corrected_sentence.strip()
-        diff = make_diff(source, corrected)
         record = SentenceRecord(source, corrected, response.errors)
         action = "replace_all" if intent in {"finalize", "compose", "revise"} else response.draft_action
         if action == "replace_all":
@@ -274,8 +307,11 @@ def apply_response(session: LearningSession, text: str, response: TutorResponse)
         else:
             updated.sentences.append(record)
         if is_final_request(text):
+            response.scores = calculate_scores(source, response, session.assignment_questions)
             updated.final_original, updated.final_response = source, response
             updated.stage = Stage.SUMMARY
+            updated.ai_references.append(TutorReference(text=response.reference_paragraph,
+                                                        student_original=source, corrected=corrected))
         else:
             updated.final_original, updated.final_response = "", None
             updated.stage = Stage.ASSEMBLY if intent == "compose" or (session.stage == Stage.ASSEMBLY and action == "replace_all") else Stage.SENTENCES
@@ -288,6 +324,11 @@ def apply_response(session: LearningSession, text: str, response: TutorResponse)
             entry = f'“{quote}” — {strength}'
             if entry not in updated.strengths:
                 updated.strengths.append(entry)
+    if is_final_request(text) and response.task_relevance is not None and not response.task_relevance.on_topic:
+        updated.final_original, updated.final_response = source, response
+        updated.stage = Stage.ASSEMBLY if session.sentences else Stage.IDEAS
+        content = "**Không phù hợp đề bài — Dừng chấm.**\n\n" + response.task_relevance.reason
+        content += "\n\nBạn hãy viết lại theo đề bài ở trên. Bản nháp trước đó được giữ nguyên."
     _merge_by(updated.vocabulary, response.vocab_expansion, "word")
     _merge_by(updated.relations, response.synonyms_antonyms, "original_word")
     learner_text = "\n".join(message.content for message in updated.messages if message.role == "user") + "\n" + updated.student_draft
