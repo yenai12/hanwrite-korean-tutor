@@ -1,9 +1,11 @@
 """Chạy: streamlit run app.py"""
 
 from html import escape
+import logging
 from pathlib import Path
 
 import streamlit as st
+from pydantic import ValidationError
 
 from exporter import export_session
 from assessment import deduction_rows, format_score, total_score
@@ -12,10 +14,11 @@ from gemini_service import TutorServiceError, get_tutor_response
 from rendering import character_counts, highlight_review, sentence_count
 from settings import ServerSettings, load_server_settings
 from topics import LEVELS, TOPIC_BY_ID, TOPIC_GROUPS
-from workflow import (LearningSession, STAGE_NAMES, WRITING_TYPES, Stage, apply_control_request,
+from workflow import (LearningSession, ResponseContractError, STAGE_NAMES, WRITING_TYPES, Stage, apply_control_request,
                       apply_response, default_assignment, upgrade_session)
 
 BASE_DIR = Path(__file__).resolve().parent
+LOGGER = logging.getLogger(__name__)
 
 
 def sidebar():
@@ -162,6 +165,13 @@ def render_chat(session, settings: ServerSettings):
             st.session_state.pop("failed_submission", None)
         except TutorServiceError as error:
             st.session_state.service_error = str(error)
+            st.session_state.failed_submission = text
+        except (ValidationError, ResponseContractError):
+            # Không log exception/traceback: có thể chứa bài viết hoặc bí mật.
+            LOGGER.warning("Tutor response processing failed validation (R001)")
+            st.session_state.service_error = (
+                "Ứng dụng chưa xử lý được dữ liệu nhận xét. Bản nháp được giữ nguyên; "
+                "bạn có thể gửi lại nội dung bên dưới. Mã hỗ trợ: R001.")
             st.session_state.failed_submission = text
         st.rerun()
     if st.session_state.get("service_error"):

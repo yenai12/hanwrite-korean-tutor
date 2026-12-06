@@ -5,11 +5,12 @@ from unittest.mock import patch
 from zipfile import ZipFile
 
 from streamlit.testing.v1 import AppTest
+from pydantic import ValidationError
 
 from gemini_service import TutorServiceError
-from models import AuthorshipConcern, TaskRelevance, WritingError
+from models import AuthorshipConcern, TaskRelevance, WritingError, WritingReview
 from exporter import export_session
-from workflow import Stage, WRITING_TYPES, is_final_request, submission_text
+from workflow import ResponseContractError, Stage, WRITING_TYPES, is_final_request, submission_text
 from test_workflow import PARAGRAPH, SENTENCES, feedback
 
 
@@ -168,6 +169,34 @@ class AppTests(unittest.TestCase):
         self.assertEqual(app.session_state.failed_submission, SENTENCES[0])
         self.assertTrue(app.error)
         self.assertEqual(app.code[0].value, SENTENCES[0])
+
+    def test_local_validation_failures_keep_draft_and_hide_exception_data(self):
+        app = self.open_app()
+        with patch("gemini_service.get_tutor_response", return_value=feedback()):
+            app.chat_input[0].set_value(SENTENCES[0]).run()
+        previous = app.session_state.lesson
+        try:
+            WritingReview(original=SENTENCES[1], language_reviewed={"secret": "server-only-test-secret"})
+        except ValidationError as caught:
+            validation_error = caught
+        for error in (validation_error, ResponseContractError("private-error server-only-test-secret")):
+            with self.subTest(error_type=type(error).__name__):
+                with patch("gemini_service.get_tutor_response", return_value=feedback(SENTENCES[1])), \
+                     patch("workflow.apply_response", side_effect=error), self.assertLogs(level="WARNING") as logs:
+                    app.chat_input[0].set_value(SENTENCES[1]).run()
+                self.assertFalse(app.exception)
+                self.assertEqual(app.session_state.lesson.student_draft, previous.student_draft)
+                self.assertEqual(app.session_state.lesson.messages, previous.messages)
+                self.assertEqual(app.session_state.failed_submission, SENTENCES[1])
+                self.assertIn("R001", app.error[0].value)
+                self.assertNotIn("server-only-test-secret", app.error[0].value)
+                self.assertNotIn("server-only-test-secret", "\n".join(logs.output))
+                self.assertNotIn(SENTENCES[1], "\n".join(logs.output))
+        with patch("gemini_service.get_tutor_response", return_value=feedback(SENTENCES[1])):
+            app.chat_input[0].set_value(SENTENCES[1]).run()
+        self.assertFalse(app.exception)
+        self.assertEqual(app.session_state.lesson.student_draft, " ".join(SENTENCES[:2]))
+        self.assertNotIn("failed_submission", app.session_state)
 
     def test_503_preserves_existing_writing_and_resubmission_adds_it_only_once(self):
         app = self.open_app()

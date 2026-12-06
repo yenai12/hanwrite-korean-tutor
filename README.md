@@ -81,7 +81,7 @@ Màu vàng **không xác nhận tác giả, không tự trừ điểm**; không 
 1. Đẩy mã nguồn lên kho GitHub, nhánh `main`. Không đẩy `.env`, `.streamlit/secrets.toml`, `.venv` hoặc `.qa` (đã có quy tắc bỏ qua).
 2. Đăng nhập [Streamlit Community Cloud](https://share.streamlit.io/), chọn **Create app** rồi **Yup, I have an app**.
 3. Chọn kho GitHub của ứng dụng, nhánh `main`, file chạy `app.py`.
-4. Trong **Advanced settings**, chọn **Python 3.12**. Điền `GEMINI_API_KEY` và `GEMINI_MODEL` vào Secrets theo `.streamlit/secrets.toml.example`; không dán khóa thật vào mã nguồn. Có thể cập nhật sau trong **App settings → Secrets**. Học sinh không cần nhập khóa. Các khóa ở cấp gốc của Secrets được Streamlit đưa vào biến môi trường; ứng dụng cũng hỗ trợ đọc trực tiếp `st.secrets`.
+4. Trong **Advanced settings**, chọn **Python 3.12 hoặc 3.14** (đều có kiểm thử). Dùng Pydantic từ 2.12 để hỗ trợ Python 3.14. Điền `GEMINI_API_KEY` và `GEMINI_MODEL` vào Secrets theo `.streamlit/secrets.toml.example`; không dán khóa thật vào mã nguồn. Có thể cập nhật sau trong **App settings → Secrets**. Học sinh không cần nhập khóa. Các khóa ở cấp gốc của Secrets được Streamlit đưa vào biến môi trường; ứng dụng cũng hỗ trợ đọc trực tiếp `st.secrets`.
 5. Chọn địa chỉ ứng dụng nếu muốn, rồi bấm **Deploy**. Các lần đẩy mã mới lên nhánh `main` sẽ cập nhật ứng dụng.
 
 Quy trình GitHub Actions trong `.github/workflows/tests.yml` tự chạy bộ kiểm thử khi đẩy mã lên `main` hoặc mở pull request.
@@ -102,10 +102,13 @@ Nếu đã gửi được tin nhắn nhưng gặp lỗi, xem mã hỗ trợ tron
 | G400 | Yêu cầu bị từ chối | Cấu hình khóa, tên mô hình và tính năng Structured Output |
 | G429 | Hết hạn mức hoặc quá nhiều lượt gọi | Hạn mức của dự án và thời gian thử lại |
 | G503 | Dịch vụ AI tạm quá tải hoặc gián đoạn | Ứng dụng đã tự thử lại; chờ một lúc rồi gửi lại bài, không cần thay khóa chỉ vì mã này |
+| R001 | Dữ liệu nhận xét chưa xử lý được trong ứng dụng | Bản nháp giữ nguyên, nội dung chưa gửi được giữ để sao chép thử lại; chỉ báo mã hỗ trợ |
 
 Với lỗi máy chủ tạm thời `500`, `502`, `503`, `504`, ứng dụng tự thử lại tối đa hai lần (ba lần gửi), chờ khoảng 1 rồi 2 giây kèm độ lệch ngẫu nhiên nhỏ. Giữ nguyên mô hình, bài viết và JSON Schema; không cập nhật phiên học cho đến khi nhận phản hồi hợp lệ. Không thử lại lỗi cấu hình/quyền truy cập hoặc `429` vì có thể đã hết hạn mức. Nếu vẫn lỗi, bản nháp và nội dung chưa gửi được giữ để sao chép gửi lại. Cơ chế này giúp vượt gián đoạn ngắn, không bảo đảm xử lý được khi Google còn quá tải. Tham khảo [hướng dẫn retry chính thức của Gemini](https://aistudio.google.com/docs/troubleshooting#retry-strategy).
 
-Log máy chủ chỉ ghi mã HTTP và số lần thử lại, không ghi khóa, URL yêu cầu, bài viết hoặc exception thô. Retry mặc định của SDK được tắt để tránh log thông báo lỗi thô; ứng dụng quản lý retry có giới hạn. Khi cần hỗ trợ, chỉ chia sẻ mã lỗi; không gửi khóa hoặc ảnh chụp nội dung Secrets.
+Log máy chủ chỉ ghi mã HTTP, số lần thử lại hoặc thông báo cố định `R001`, không ghi khóa, URL yêu cầu, bài viết hoặc exception thô. Retry mặc định của SDK được tắt để tránh log thông báo lỗi thô; ứng dụng quản lý retry có giới hạn. Khi cần hỗ trợ, chỉ chia sẻ mã lỗi; không gửi khóa hoặc ảnh chụp nội dung Secrets.
+
+Streamlit có thể nạp lại các mô-đun trong khi phiên học vẫn giữ dữ liệu cũ. Hai lớp Pydantic cùng tên trước/sau reload có danh tính Python khác nhau, làm dữ liệu lồng trong `WritingReview` bị từ chối với `model_type`. Trước khi tạo bản nhận xét, ứng dụng chuyển các model lồng sang dict/list thuần rồi kiểm tra lại đầy đủ theo schema hiện tại. Không dùng `model_construct` để bỏ validation và không xóa bài để xử lý lỗi. Nếu dữ liệu vẫn không hợp lệ tại bước cập nhật phiên, giao diện trả `R001`, giữ bản nháp/nội dung gửi và không hiển thị traceback chứa dữ liệu.
 
 Nếu `gemini-3.5-flash-lite` trả `404`, ứng dụng giữ đúng lựa chọn và trả `G404` để chủ ứng dụng kiểm tra quyền truy cập; không tự đổi sang Flash hoặc Pro. Với một tên mô hình tùy chỉnh khác bị lỗi `404`, ứng dụng đọc tối đa 200 mục từ `models.list` bằng chính khóa máy chủ, chỉ khôi phục sang `gemini-3.5-flash-lite` nếu API xác nhận mô hình này có trong danh sách và hỗ trợ `generateContent`. Chỉ thử khôi phục một lần, giữ nguyên bài viết và JSON Schema; không đổi mô hình khi gặp `401`, `403`, `429`. Dòng log chuyển mô hình chỉ ghi tên mặc định cố định, không ghi khóa.
 
@@ -172,5 +175,7 @@ Không cần API Key thật, không gọi dịch vụ có tính phí:
 ```
 
 Kiểm thử HTTP giả lập đi qua **SDK Google GenAI thật**, xác nhận schema và parse JSON; kiểm thử giao diện dùng `streamlit.testing.v1.AppTest` để đi qua luồng viết, tải phiếu, reset và khôi phục sau lỗi. Kiểm thử viết mở gồm hơn bốn lượt, nhiều câu/đoạn trong một lượt, câu hỏi theo ý học sinh, dàn ý có căn cứ, ghép bài sớm, chấm theo yêu cầu và sửa sau khi chấm. Kiểm thử Word mở lại file với `python-docx`, đối chiếu dữ liệu, ngắt đoạn và font OOXML. Chất lượng câu trả lời thực tế cần kiểm tra thêm với khóa Gemini của bạn.
+
+CI chạy cùng bộ kiểm thử trên Python 3.12 và 3.14. Hồi quy nạp lại model tạo một bản mô-đun độc lập để kiểm tra cả lỗi ngôn ngữ, cảnh báo trình độ và nghi vấn AI; kiểm thử xác nhận dữ liệu sai vẫn bị chặn sau chuẩn hóa, phiên cũ giữ được bài và lỗi xử lý cục bộ không làm sập trang hay ghi dữ liệu nhạy cảm vào log.
 
 Bộ kiểm thử bao gồm toàn bộ 14 tiểu bài, 28 ngữ cảnh theo hai trình độ và cơ chế khóa riêng trên máy chủ: không có ô nhập khóa, không lưu khóa trong phiên học/Word, không cho khóa cũ trong phiên ghi đè khóa chủ ứng dụng, và không lộ khóa qua thông báo lỗi. Các nguồn `.env`, biến môi trường và Streamlit Secrets đều có kiểm thử. Bố cục hai cột đã được kiểm tra trên trình duyệt ở màn hình rộng, màn hình hẹp; bộ chọn bài 3 và tiểu bài 1 đã được xác nhận trực tiếp trên trình duyệt, toàn bộ 14 tiểu bài được kiểm tra bằng AppTest. Môi trường hiện tại không có LibreOffice để render phiếu Word thành từng trang, nên bố cục phân trang của `.docx` chưa được kiểm tra trực quan.

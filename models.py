@@ -2,7 +2,7 @@
 
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 ErrorCategory = Literal["Tiểu từ", "Chia đuôi câu", "Ngữ pháp", "Ngữ cảnh", "Từ vựng", "Chính tả", "Giãn chữ"]
 Criterion = Literal["Nội dung", "Liên kết", "Độ chính xác"]
@@ -96,12 +96,30 @@ class LevelConcern(TextEvidence):
     source: str = Field(default="", description="Ứng dụng xác định nguồn đối chiếu; mô hình để rỗng.")
 
 
+def _plain_model_data(value):
+    """Tách dữ liệu khỏi danh tính lớp của mô-đun trước khi nạp lại Streamlit."""
+    if isinstance(value, BaseModel):
+        value = value.model_dump(mode="python", warnings=False)
+    if isinstance(value, dict):
+        return {key: _plain_model_data(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_plain_model_data(item) for item in value]
+    return value
+
+
 class WritingReview(BaseModel):
     original: str
     errors: list[WritingError] = Field(default_factory=list)
     level_concerns: list[LevelConcern] = Field(default_factory=list)
     authorship_concerns: list[AuthorshipConcern] = Field(default_factory=list)
     language_reviewed: bool = True
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_related_models(cls, value):
+        # Lớp cùng tên sau reload là lớp Python khác. Dùng dữ liệu thuần rồi
+        # kiểm tra lại đầy đủ, thay vì bỏ validation hoặc xóa bài trong phiên.
+        return _plain_model_data(value)
 
 
 class CriterionScore(BaseModel):
