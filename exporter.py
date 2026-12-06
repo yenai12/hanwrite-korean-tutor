@@ -14,7 +14,7 @@ from docx.shared import Inches, Pt, RGBColor
 
 from assessment import deduction_rows, format_score, total_score
 from models import CRITERION_MAXIMA
-from rendering import character_counts, highlighted_parts, sentence_count
+from rendering import character_counts, review_parts, sentence_count
 from topics import TOPIC_BY_ID
 from workflow import LearningSession
 
@@ -86,17 +86,28 @@ def _table(doc, headers, rows, widths):
     return table
 
 
-def _writing(doc, text, concerns=()):
+def _writing(doc, text, concerns=(), errors=(), levels=()):
     """Giữ các đoạn thực trong Word thay vì dồn cả bài vào một paragraph."""
     paragraph = doc.add_paragraph()
-    for part, marked in highlighted_parts(text.strip(), concerns):
+    for part, categories in review_parts(text.strip(), concerns, errors, levels):
         for piece in re.split(r"(\n\s*\n)", part):
             if re.fullmatch(r"\n\s*\n", piece):
                 paragraph = doc.add_paragraph()
             elif piece:
                 run = paragraph.add_run(piece)
-                if marked:
+                if "language-error" in categories or "above-level" in categories:
+                    is_error = "language-error" in categories
+                    shade = OxmlElement("w:shd")
+                    shade.set(qn("w:fill"), "FFE0E0" if is_error else "FFE2BD")
+                    run._r.get_or_add_rPr().append(shade)
+                    run.font.color.rgb = RGBColor.from_string("9F2020" if is_error else "7C3D00")
+                elif "ai-suspect" in categories:
                     run.font.highlight_color = WD_COLOR_INDEX.YELLOW
+                if "ai-suspect" in categories and len(categories) > 1:
+                    underline = OxmlElement("w:u")
+                    underline.set(qn("w:val"), "single")
+                    underline.set(qn("w:color"), "C49A00")
+                    run._r.get_or_add_rPr().append(underline)
 
 
 def export_session(session: LearningSession) -> bytes:
@@ -151,11 +162,29 @@ def export_session(session: LearningSession) -> bytes:
     original = session.final_original or session.student_draft
     response = session.final_response
     concerns = response.authorship_concerns if response else []
-    _writing(doc, original, concerns)
+    review = session.last_review if session.last_review and session.last_review.original == original else None
+    errors = response.errors if response else review.errors if review else []
+    levels = review.level_concerns if review else getattr(response, "level_concerns", []) if response else []
+    if review:
+        concerns = review.authorship_concerns
+    _writing(doc, original, concerns, errors, levels)
+    if response or session.last_review:
+        doc.add_paragraph("Đỏ: lỗi ngôn ngữ; cam: ngoài phạm vi đang học; vàng: nghi vấn hỗ trợ AI. Dấu vượt trình độ/nghi vấn không tự trừ điểm.")
     if concerns:
         doc.add_paragraph("Vàng: câu có dấu hiệu cần trao đổi về hỗ trợ AI; không kết luận tác giả và không tự trừ điểm.")
         for item in concerns:
             doc.add_paragraph(item.reason, style="List Bullet")
+    if not response and session.last_review and not review:
+        last = session.last_review
+        doc.add_heading("Phần gốc vừa được nhận xét", 2)
+        _writing(doc, last.original, last.authorship_concerns, last.errors, last.level_concerns)
+        levels = last.level_concerns
+    if levels:
+        doc.add_heading("Phần vượt phạm vi cần xem lại", 2)
+        for item in levels:
+            doc.add_paragraph(f"{item.kind}: {item.quote}. {item.scope}. {item.reason}", style="List Bullet")
+            doc.add_paragraph(f"Cách diễn đạt đơn giản hơn: {item.simpler_alternative}")
+            doc.add_paragraph(item.source)
     stopped = response is not None and not response.task_relevance.on_topic
     if not stopped:
         doc.add_heading("Bản đã sửa", 1)

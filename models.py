@@ -87,6 +87,23 @@ class WritingError(BaseModel):
     occurrence: int = Field(default=1, ge=1)
 
 
+class LevelConcern(TextEvidence):
+    kind: Literal["Ngữ pháp", "Từ vựng"]
+    label: str
+    scope: Literal["Ngoài phạm vi Sơ cấp/TOPIK I", "Chưa thuộc phạm vi buổi học"]
+    reason: str
+    simpler_alternative: str
+    source: str = Field(default="", description="Ứng dụng xác định nguồn đối chiếu; mô hình để rỗng.")
+
+
+class WritingReview(BaseModel):
+    original: str
+    errors: list[WritingError] = Field(default_factory=list)
+    level_concerns: list[LevelConcern] = Field(default_factory=list)
+    authorship_concerns: list[AuthorshipConcern] = Field(default_factory=list)
+    language_reviewed: bool = True
+
+
 class CriterionScore(BaseModel):
     criterion: Criterion
     score: float = Field(ge=0, le=2, multiple_of=0.1)
@@ -101,7 +118,7 @@ class OutlineItem(BaseModel):
 
 class TutorResponse(BaseModel):
     reply_markdown: str = Field(description="Phản hồi thân thiện bằng tiếng Việt; không tự đặt câu hỏi tiếp theo.")
-    diff_html: str = Field(description="Trả chuỗi rỗng; lỗi ngôn ngữ giải thích bằng chữ, ứng dụng chỉ bôi vàng câu nghi vấn có căn cứ.")
+    diff_html: str = Field(description="Trả chuỗi rỗng; ứng dụng tự tô đỏ vị trí lỗi, cam phần vượt phạm vi, vàng câu nghi vấn AI có căn cứ.")
     corrected_sentence: str = Field(description="Phần viết đã sửa: một/nhiều câu, một/nhiều đoạn; giữ ngắt đoạn. Rỗng nếu chưa có bài viết.")
     matched_grammars: list[str] = Field(description="Tên chính xác mục tiêu đã dùng ĐÚNG trong câu gốc, không tính phần AI thêm.")
     strengths: list[str] = Field(description="Ưu điểm cụ thể, trích dẫn chính xác từ/cụm từ người học thực sự viết.")
@@ -122,3 +139,4 @@ class TutorResponse(BaseModel):
     task_relevance: TaskRelevance | None = None
     assessment: RubricAssessment | None = Field(default=None, description="Chỉ phân tích điểm khi yêu cầu chấm và đúng đề; sai đề dừng ngay, trả null.")
     authorship_concerns: list[AuthorshipConcern] = Field(default_factory=list, description="Chỉ câu nguyên văn có căn cứ cụ thể cần xem lại; không khẳng định tác giả, không dùng để trừ điểm.")
+    level_concerns: list[LevelConcern] = Field(default_factory=list, description="Đánh giá từ vựng VÀ ngữ pháp trong bài gốc; chỉ trích phần cần xem lại, phân biệt vượt TOPIK I với chưa học ở buổi này. Không coi là lỗi hay bằng chứng AI chỉ vì khó.")

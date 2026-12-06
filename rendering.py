@@ -86,3 +86,27 @@ def highlighted_parts(text, concerns):
 def highlight_suspicions(text, concerns):
     return "".join(f'<mark class="ai-suspect">{escape(part)}</mark>' if marked else escape(part)
                    for part, marked in highlighted_parts(text, concerns))
+
+
+def review_parts(text, concerns=(), errors=(), levels=()):
+    """Chia tại mọi ranh giới, giữ cả cảnh báo lồng nhau mà không mất văn bản."""
+    annotations = []
+    for items, category, quote_field in ((concerns, "ai-suspect", "quote"),
+                                         (levels, "above-level", "quote"),
+                                         (errors, "language-error", "original")):
+        for item in items:
+            span = evidence_span(text, getattr(item, quote_field), item.occurrence)
+            if span:
+                annotations.append((*span, category))
+    boundaries = sorted({0, len(text)} | {value for start, end, _ in annotations for value in (start, end)})
+    for start, end in zip(boundaries, boundaries[1:]):
+        classes = frozenset(category for left, right, category in annotations if left < end and start < right)
+        yield text[start:end], classes
+
+
+def highlight_review(text, concerns=(), errors=(), levels=()):
+    pieces = []
+    for part, categories in review_parts(text, concerns, errors, levels):
+        classes = " ".join(sorted(categories))
+        pieces.append(f'<mark class="{classes}">{escape(part)}</mark>' if classes else escape(part))
+    return "".join(pieces)

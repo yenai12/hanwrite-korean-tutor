@@ -7,9 +7,10 @@ from dataclasses import MISSING, dataclass, field, fields
 from enum import IntEnum
 from uuid import uuid4
 
-from assessment import calculate_scores
-from authorship import grounded_concerns
-from models import AuthorshipConcern, OutlineItem, TutorReference, TutorResponse, VocabItem, WordRelation, WritingError
+from assessment import calculate_scores, evidence_span
+from authorship import review_authorship
+from level_review import review_levels
+from models import AuthorshipConcern, OutlineItem, TutorReference, TutorResponse, VocabItem, WordRelation, WritingError, WritingReview
 from rendering import contains_hangul
 from topics import TOPIC_BY_ID
 
@@ -106,6 +107,7 @@ class ChatMessage:
     diff_html: str = ""
     errors: list[WritingError] = field(default_factory=list)
     authorship_concerns: list[AuthorshipConcern] = field(default_factory=list)
+    writing_review: WritingReview | None = None
 
 
 @dataclass
@@ -137,6 +139,7 @@ class LearningSession:
     readiness_reason: str = ""
     assignment_prompt: str = ""
     ai_references: list[TutorReference] = field(default_factory=list)
+    last_review: WritingReview | None = None
 
     @classmethod
     def new(cls, topic_id: str, level: str, writing_type: str = WRITING_TYPES[0], assignment_prompt: str = ""):
@@ -222,6 +225,13 @@ def upgrade_session(session: LearningSession) -> LearningSession:
                 session.final_response, session.final_original = None, ""
                 if session.stage == Stage.SUMMARY:
                     session.stage = Stage.ASSEMBLY
+    if session.last_review is None and session.final_response and session.final_original:
+        response = session.final_response
+        levels = review_levels(session.final_original, getattr(response, "level_concerns", [])) if response.accepted else []
+        concerns = review_authorship(session.final_original, response.authorship_concerns, session.ai_references,
+                                     [item.content for item in session.messages if item.role == "user"])
+        session.last_review = WritingReview(original=session.final_original, errors=response.errors,
+            level_concerns=levels, authorship_concerns=concerns, language_reviewed=response.accepted)
     return session
 
 
@@ -304,9 +314,18 @@ def apply_response(session: LearningSession, text: str, response: TutorResponse)
     response = response.model_copy(deep=True)
     updated = deepcopy(session)
     source = submission_text(session, text)
+    if response.accepted and not is_final_request(text):
+        response.errors = [item for item in response.errors if evidence_span(source, item.original, item.occurrence)]
     learner_messages = [item.content for item in session.messages if item.role == "user"] + [text]
-    response.authorship_concerns = grounded_concerns(source, response.authorship_concerns, session.ai_references, learner_messages)
-    updated.messages.append(ChatMessage("user", text, authorship_concerns=response.authorship_concerns))
+    response.authorship_concerns = review_authorship(source, response.authorship_concerns, session.ai_references, learner_messages)
+    response.level_concerns = review_levels(source, response.level_concerns) if response.accepted else []
+    review = None
+    if contains_hangul(source):
+        review = WritingReview(original=source, errors=response.errors, level_concerns=response.level_concerns,
+                               authorship_concerns=response.authorship_concerns, language_reviewed=response.accepted)
+        updated.last_review = review
+    updated.messages.append(ChatMessage("user", text, authorship_concerns=response.authorship_concerns,
+                                       writing_review=review if review and source in text else None))
     intent, _ = split_submission(text)
     content, diff = response.reply_markdown.strip(), ""
     if response.accepted:

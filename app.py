@@ -9,7 +9,7 @@ from exporter import export_session
 from assessment import deduction_rows, format_score, total_score
 from models import CRITERION_MAXIMA
 from gemini_service import TutorServiceError, get_tutor_response
-from rendering import character_counts, highlight_suspicions, sentence_count
+from rendering import character_counts, highlight_review, sentence_count
 from settings import ServerSettings, load_server_settings
 from topics import LEVELS, TOPIC_BY_ID, TOPIC_GROUPS
 from workflow import (LearningSession, STAGE_NAMES, WRITING_TYPES, Stage, apply_control_request,
@@ -115,8 +115,9 @@ def render_header(session):
 def render_message(message):
     with st.chat_message(message.role, avatar="🌿" if message.role == "assistant" else "✍️"):
         concerns = getattr(message, "authorship_concerns", [])
-        if message.role == "user" and concerns:
-            st.markdown(f'<div class="draft-text">{highlight_suspicions(message.content, concerns)}</div>', unsafe_allow_html=True)
+        review = getattr(message, "writing_review", None)
+        if message.role == "user" and (review or concerns):
+            st.markdown(f'<div class="draft-text">{highlight_review(message.content, concerns, review.errors if review else [], review.level_concerns if review else [])}</div>', unsafe_allow_html=True)
         else:
             st.markdown(message.content)
         for error in message.errors:
@@ -169,9 +170,39 @@ def render_chat(session, settings: ServerSettings):
             st.code(st.session_state.get("failed_submission", ""), language=None)
 
 
+def render_original_review(review):
+    with st.container(border=True, key="original_review"):
+        st.markdown("#### Bài gốc · Lỗi & phần cần xem lại")
+        st.markdown(f'<div class="draft-text">{highlight_review(review.original, review.authorship_concerns, review.errors, review.level_concerns)}</div>', unsafe_allow_html=True)
+        st.caption("Đỏ: lỗi ngôn ngữ · Cam: ngoài phạm vi đang học · Vàng: nghi vấn hỗ trợ AI. Khi trùng dấu, màu lỗi/phạm vi ưu tiên; gạch chân vàng giữ dấu nghi vấn AI.")
+        if not review.language_reviewed:
+            st.caption("Lượt này chưa phân tích lỗi ngôn ngữ vì bài chưa được nhận; xem hướng dẫn quay lại đề.")
+        elif not review.errors:
+            st.caption("Gia sư chưa ghi nhận lỗi ngôn ngữ trong lượt này.")
+        with st.expander("Giải thích lỗi và phần vượt phạm vi", expanded=bool(review.errors or review.level_concerns)):
+            for error in review.errors:
+                st.write(f"Lỗi {error.category}: {error.original} → {error.correction}")
+                st.caption(error.explanation)
+            for item in review.level_concerns:
+                st.write(f"{item.kind} · {item.quote} · {item.scope}")
+                st.write(item.reason)
+                st.write(f"Cách diễn đạt đơn giản hơn: {item.simpler_alternative}")
+                st.caption(item.source)
+            if not review.level_concerns and review.language_reviewed:
+                st.caption("Chưa ghi nhận phần vượt phạm vi. Nhận xét của gia sư không thay thế việc đối chiếu giáo trình.")
+        if review.authorship_concerns:
+            for concern in review.authorship_concerns:
+                st.write(f"Nghi vấn AI cần xem lại: {concern.reason}")
+        else:
+            st.caption("Chưa có căn cứ cụ thể để đánh dấu câu nghi vấn AI; điều này không xác nhận nguồn gốc bài viết.")
+        st.caption("Dấu vượt trình độ và nghi vấn AI không tự trừ điểm. Văn hay/ít lỗi không đủ để kết luận AI viết.")
+
+
 def render_draft(session):
+    if session.last_review:
+        render_original_review(session.last_review)
     with st.container(border=True, key="draft_panel"):
-        st.markdown('<div class="paper-korean">나의 글</div><div class="paper-heading"><strong>Bản nháp của bạn</strong>'
+        st.markdown('<div class="paper-korean">나의 글</div><div class="paper-heading"><strong>Bản nháp đã sửa</strong>'
                     f'<span class="pill">{sentence_count(session.paragraph)} câu</span></div>', unsafe_allow_html=True)
         if session.sentences:
             st.markdown(f'<div class="draft-text">{escape(session.paragraph)}</div>', unsafe_allow_html=True)
@@ -227,13 +258,6 @@ def render_draft(session):
                     st.caption(error.explanation)
             with st.expander("Bản tham khảo tự nhiên hơn · TOPIK I", expanded=True):
                 st.text(response.reference_paragraph)
-        st.markdown("#### Bài gốc được xem xét")
-        st.markdown(f'<div class="draft-text">{highlight_suspicions(session.final_original, response.authorship_concerns)}</div>', unsafe_allow_html=True)
-        st.caption("Vàng: câu có dấu hiệu cần trao đổi về hỗ trợ AI. Đây không phải kết luận tác giả và không tự trừ điểm.")
-        for concern in response.authorship_concerns:
-            st.write(f"Cần xem lại: {concern.reason}")
-        if not response.authorship_concerns:
-            st.caption("Không có câu được đánh dấu trong lượt này; điều này không xác nhận nguồn gốc bài viết.")
 
 
 def render_notebook(session):

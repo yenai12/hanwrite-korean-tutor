@@ -1,7 +1,6 @@
 """Google GenAI SDK mới (google-genai), structured output với Pydantic."""
 
 import logging
-import re
 from itertools import islice
 from random import uniform
 from time import sleep
@@ -12,6 +11,7 @@ from google.genai import errors, types
 from pydantic import ValidationError
 
 from models import TutorResponse
+from level_review import known_level_concerns
 from prompts import SYSTEM_PROMPT, build_context
 from settings import DEFAULT_MODEL, resolve_model_name
 from workflow import LearningSession, ResponseContractError, validate_response
@@ -54,12 +54,12 @@ def _available_fallback(client, failed_model: str) -> str | None:
 def validate_beginner_output(response: TutorResponse) -> None:
     # Lớp chặn bổ sung cho một số cấu trúc TOPIK II thường bị mô hình gợi ý nhầm.
     # Không dùng lớp này để tuyên bố tự động phân loại được toàn bộ từ vựng TOPIK.
-    advanced = re.compile(r"더라도|는\s*바람에|기\s*마련이|기는커녕|뿐만\s*아니라|는\s*반면에|고자\s|는\s*셈이|으므로")
     korean_outputs = [response.corrected_sentence, response.reference_paragraph]
     korean_outputs += [entry.example for entry in response.vocab_expansion]
     korean_outputs += [entry.word for entry in response.vocab_expansion]
     korean_outputs += [word for entry in response.synonyms_antonyms for word in entry.synonyms + entry.antonyms]
-    if any(advanced.search(text) for text in korean_outputs):
+    korean_outputs += [item.simpler_alternative for item in response.level_concerns]
+    if any(known_level_concerns(text) for text in korean_outputs):
         raise ResponseContractError("Mô hình đưa vào cấu trúc vượt phạm vi Sơ cấp.")
 
 

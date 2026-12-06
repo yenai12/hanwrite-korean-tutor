@@ -118,7 +118,7 @@ class AppTests(unittest.TestCase):
         self.assertFalse(app.session_state.lesson.sentences)
         self.assertEqual(len(app.get("download_button")), 1)
 
-    def test_only_grounded_ai_sentence_is_yellow_and_grammar_errors_stay_plain(self):
+    def test_grounded_ai_sentence_is_yellow_and_language_errors_are_red(self):
         app = self.open_app()
         first = "AI 언어 모델로서 저는 한국어를 공부하는 학생을 도와줄 수 있어요."
         source = first + " 저는 학생 이에요."
@@ -133,8 +133,23 @@ class AppTests(unittest.TestCase):
         html = "\n".join(item.value for item in app.markdown)
         self.assertIn(f'<mark class="ai-suspect">{first}</mark>', html)
         self.assertNotIn('<mark class="ai-suspect">저는 학생 이에요.', html)
+        self.assertIn('<mark class="language-error">학생 이에요</mark>', html)
         self.assertNotIn('class="diff-view"', html)
         self.assertEqual(app.metric[0].value, "2,9/5")
+
+    def test_language_and_level_highlights_appear_before_grading(self):
+        app = self.open_app()
+        source = "저는 학생 이에요. 비가 오더라도 학교에 가요."
+        response = feedback("저는 학생이에요. 비가 와요. 그래도 학교에 가요.", errors=[
+            WritingError(category="Giãn chữ", original="학생 이에요", correction="학생이에요", explanation="Viết liền.")])
+        with patch("gemini_service.get_tutor_response", return_value=response):
+            app.chat_input[0].set_value(source).run()
+        self.assertFalse(app.exception)
+        self.assertEqual(len(app.metric), 0)
+        html = "\n".join(item.value for item in app.markdown)
+        self.assertIn('<mark class="language-error">학생 이에요</mark>', html)
+        self.assertIn('<mark class="above-level">더라도</mark>', html)
+        self.assertNotIn('<mark class="ai-suspect">', html)
 
     def test_changing_assignment_starts_new_session_with_fixed_questions(self):
         app = self.open_app()
