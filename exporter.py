@@ -176,7 +176,7 @@ def export_session(session: LearningSession) -> bytes:
         doc.add_paragraph("Không phù hợp đề bài — Dừng chấm." if stopped else "Phù hợp đề bài — Chấm tiếp.")
         doc.add_paragraph(response.task_relevance.reason)
         if not stopped:
-            doc.add_paragraph(f"Tổng điểm: {format_score(total_score(response.scores))}/4,5.")
+            doc.add_paragraph(f"Tổng điểm: {format_score(total_score(response.scores))}/5.")
             _table(doc, ("Tiêu chí", "Điểm", "Nhận xét"),
                    [(item.criterion, f"{format_score(item.score)}/{format_score(CRITERION_MAXIMA[item.criterion])}", item.comment)
                     for item in response.scores], (1.8, 1.0, 3.7))

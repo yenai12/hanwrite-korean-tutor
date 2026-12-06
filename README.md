@@ -52,15 +52,17 @@ Tham khảo: [Google: Gemini 3.5 Flash-Lite](https://aistudio.google.com/docs/mo
 
 Đổi chủ đề, tiểu bài, trình độ, dạng bài, đề bài hoặc bấm **Bắt đầu lại phiên học mới** sẽ xóa nội dung phiên hiện tại. Bài học giữ trong `st.session_state`, không có cơ sở dữ liệu. Tải Word để giữ bài trước khi đóng hoặc làm mới phiên. Nội dung bài gửi tới Google Gemini khi học sinh nhắn; các lượt gọi sử dụng khóa và hạn mức của chủ ứng dụng. Lệnh điều hướng thuần túy như ghép bài/viết tiếp được xử lý tại ứng dụng.
 
-## Rubric giáo viên — tối đa 4,5 điểm
+## Rubric giáo viên — tối đa 5 điểm
 
 Đề bài được lưu cố định trong phiên và đưa vào mỗi lần nhận xét; câu hỏi gợi mở trong hội thoại không thay đổi đề. Bài thực sự không trả lời đề sẽ **Dừng chấm**, có lý do, không gán điểm 0, không sửa bài hay tạo bản tham khảo. Bản nháp trước đó được giữ nguyên. Bài đúng chủ đề nhưng còn ít ý được chấm tiếp và phản ánh vào điểm nội dung.
 
 | Mục | Quy tắc |
 | --- | --- |
-| Nội dung /1,5 | Rất phong phú: 1,5, có ít nhất 3 ý phân biệt phù hợp cho mỗi câu hỏi; phong phú: 0,8–1,2; không phong phú lắm: 0,3–0,7; không phong phú: 0–0,2. Mỗi ý phải có trích dẫn trong bài gốc. Ba ý không phải ba câu. |
+| Nội dung /2 | Rất phong phú: 2, có ít nhất 3 ý phân biệt phù hợp cho mỗi câu hỏi; phong phú: 0,8–1,2; không phong phú lắm: 0,3–0,7; không phong phú: 0–0,2. Mỗi ý phải có trích dẫn trong bài gốc. Ba ý không phải ba câu. |
 | Liên kết /1 | Mạch lạc và ít nhất 90% lần dùng liên từ tự nhiên, đúng logic: 1; có liên từ nhưng chỉ đạt trung bình: 0,5; không có liên từ: 0. Tính theo số lần dùng, bao gồm cả lần dùng sai. |
 | Độ chính xác /2 | Khởi đầu 2; trừ 0,1 mỗi vị trí lỗi từ vựng/chính tả/giãn chữ; trừ 0,2 mỗi lỗi ngữ pháp/tiểu từ/chia đuôi/sai ngữ cảnh. Một từ sai không trừ theo số ký tự. Cùng lỗi lặp ở vị trí khác tính riêng; vị trí trùng nhau chỉ trừ một lần, ưu tiên mức cao hơn. Điểm thấp nhất 0. |
+
+Theo yêu cầu nâng điểm nội dung, mức rất phong phú được đổi từ 1,5 thành 2; các khoảng điểm nội dung còn lại giữ nguyên. Các phiên đã chấm mức rất phong phú 1,5 được tính lại thành 2 khi nạp mã mới, giữ bài viết. Giao diện và Word đều dùng tổng /5.
 
 AI phân tích nội dung, tính phù hợp và các lỗi có căn cứ; Python kiểm tra trích dẫn, giới hạn điểm, số ý, tỷ lệ liên từ và tính điểm trừ/tổng bằng số thập phân. Mỗi điểm có nhận xét và chi tiết trừ để giáo viên kiểm tra lại. Đây vẫn là đánh giá của mô hình về ngôn ngữ và nội dung, không bảo đảm mọi nhận định đúng. Điểm thang /100 của phiên cũ được bỏ khi nâng cấp, giữ bài để chấm lại theo rubric mới.
 
@@ -130,7 +132,7 @@ styles.css              Giao diện sáng, tông xanh ngọc, hỗ trợ màn h�
 topics.py               5 chủ đề tự do, 7 bài giáo trình với 14 tiểu bài
 prompts.py              Khóa Sơ cấp, hướng dẫn sư phạm, ngữ cảnh hội thoại
 models.py               Pydantic JSON Schema cho phản hồi AI
-assessment.py           Kiểm tra căn cứ và tính rubric 4,5 điểm
+assessment.py           Kiểm tra căn cứ và tính rubric 5 điểm
 authorship.py           Lọc câu nghi vấn theo căn cứ, không xác nhận tác giả
 gemini_service.py       Google GenAI, timeout, kiểm tra dữ liệu, xử lý lỗi
 workflow.py             State machine, bản nháp, checklist và sổ tay
@@ -146,7 +148,7 @@ tests/                  Kiểm thử state machine, SDK, UI và xuất Word
 
 - Python sở hữu trạng thái: số câu không quyết định giai đoạn; `next_stage` không tự chuyển sang ghép/chấm bài. Học sinh chủ động yêu cầu ghép bài hoặc chấm bài và có thể quay lại phát triển bài sau khi tổng kết.
 - `TutorResponse` có các trường phản hồi, lỗi, ngữ pháp, từ vựng và điểm có cấu trúc. `next_question`, `outline`, `ready_to_compose`, `readiness_reason` hỗ trợ phát triển ý; `draft_action` phân biệt thêm ý, sửa phần cuối và thay toàn bài. Mỗi ý trong dàn ý cần trích dẫn có thật từ lời/bài học sinh; ứng dụng loại bỏ ý không có căn cứ này.
-- Kiểm tra đúng đề trước; sai đề dừng chấm, không cho điểm. Nội dung /1,5, liên kết /1, độ chính xác /2, tổng /4,5. Chấm bài gốc học sinh gửi; lưu riêng bản gốc, bản đã sửa và đoạn tham khảo.
+- Kiểm tra đúng đề trước; sai đề dừng chấm, không cho điểm. Nội dung /2, liên kết /1, độ chính xác /2, tổng /5. Chấm bài gốc học sinh gửi; lưu riêng bản gốc, bản đã sửa và đoạn tham khảo.
 - Checklist cần cả xác nhận của AI về cách dùng đúng và bằng chứng dạng ngữ pháp trong câu gốc lẫn câu sửa. Không tính cấu trúc do gia sư tự thêm.
 - Phần bôi vàng được dựng từ câu nguyên văn đã kiểm tra căn cứ và escape HTML; không hiển thị HTML tô màu do mô hình cung cấp. Lỗi ngôn ngữ trình bày bằng chữ, không tô màu.
 - System prompt giới hạn ngữ pháp/từ vựng TOPIK I và có lớp chặn một số cấu trúc TOPIK II thường gặp. Việc phân loại trình độ và đánh giá tính đúng vẫn phụ thuộc mô hình; không có bộ phân loại toàn bộ từ vựng TOPIK trong ứng dụng.

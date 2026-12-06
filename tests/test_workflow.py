@@ -283,7 +283,7 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(len(doc.tables), 3)
         text = "\n".join(paragraph.text for paragraph in doc.paragraphs)
         text += "\n".join(cell.text for table in doc.tables for row in table.rows for cell in row.cells)
-        for expected in ["3,9/4,5", "Giãn chữ", "학생이에요", "이름", "괜찮다", "나쁘다", "Mẹo sử dụng"]:
+        for expected in ["3,9/5", "Giãn chữ", "학생이에요", "이름", "괜찮다", "나쁘다", "Mẹo sử dụng"]:
             self.assertIn(expected, text)
 
     def test_essay_export_retains_multiple_native_paragraphs_and_outline(self):

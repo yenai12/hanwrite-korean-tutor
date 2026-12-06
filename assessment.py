@@ -1,4 +1,4 @@
-"""Rubric 4,5 điểm: Python tính điểm từ nhận xét có căn cứ trong bài gốc."""
+"""Rubric 5 điểm: Python tính điểm từ nhận xét có căn cứ trong bài gốc."""
 
 import re
 from decimal import Decimal
@@ -6,7 +6,7 @@ from decimal import Decimal
 from models import CriterionScore, TutorResponse
 
 CONTENT_RANGES = {
-    "Rất phong phú": (Decimal("1.5"), Decimal("1.5")),
+    "Rất phong phú": (Decimal("2"), Decimal("2")),
     "Phong phú": (Decimal("0.8"), Decimal("1.2")),
     "Không phong phú lắm": (Decimal("0.3"), Decimal("0.7")),
     "Không phong phú": (Decimal("0"), Decimal("0.2")),

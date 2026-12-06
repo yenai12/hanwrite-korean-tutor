@@ -209,6 +209,19 @@ def upgrade_session(session: LearningSession) -> LearningSession:
         session.final_response, session.final_original = None, ""
         if session.stage == Stage.SUMMARY:
             session.stage = Stage.ASSEMBLY
+    # Cập nhật bài đã chấm mức cao nhất theo trần nội dung mới: 1,5 -> 2.
+    if session.final_response and session.final_response.assessment and session.final_response.assessment.content:
+        content = session.final_response.assessment.content
+        if content.band == "Rất phong phú" and content.score == 1.5:
+            response = session.final_response.model_copy(deep=True)
+            response.assessment.content.score = 2.0
+            try:
+                response.scores = calculate_scores(session.final_original, response, session.assignment_questions)
+                session.final_response = response
+            except ValueError:
+                session.final_response, session.final_original = None, ""
+                if session.stage == Stage.SUMMARY:
+                    session.stage = Stage.ASSEMBLY
     return session
 
 

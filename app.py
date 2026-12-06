@@ -71,9 +71,9 @@ def sidebar():
         for word in topic.vocabulary:
             st.markdown(f"**{word.word}** · {word.meaning}")
         st.divider()
-        with st.expander("Rubric chấm bài · 4,5 điểm"):
+        with st.expander("Rubric chấm bài · 5 điểm"):
             st.write("1. Phù hợp câu hỏi/đề bài: có → chấm tiếp; không → dừng chấm.")
-            st.write("2. Nội dung /1,5: rất phong phú 1,5 (ít nhất 3 ý phù hợp cho mỗi câu hỏi); phong phú 0,8–1,2; không phong phú lắm 0,3–0,7; không phong phú 0–0,2.")
+            st.write("2. Nội dung /2: rất phong phú 2 (ít nhất 3 ý phù hợp cho mỗi câu hỏi); phong phú 0,8–1,2; không phong phú lắm 0,3–0,7; không phong phú 0–0,2.")
             st.write("3. Liên kết /1: mạch lạc và ít nhất 90% liên từ dùng tự nhiên, đúng logic → 1; trung bình → 0,5; không có liên từ → 0.")
             st.write("4. Độ chính xác /2: trừ 0,1 cho mỗi vị trí lỗi từ vựng/chính tả/giãn chữ; trừ 0,2 cho mỗi lỗi ngữ pháp hoặc sai ngữ cảnh; điểm thấp nhất 0.")
         reset = st.button("Bắt đầu lại phiên học mới", width="stretch")
@@ -213,7 +213,7 @@ def render_draft(session):
         else:
             st.success("Phù hợp đề bài — Chấm tiếp.")
             st.write(response.task_relevance.reason)
-            st.metric("Tổng điểm", f"{format_score(total_score(response.scores))}/4,5")
+            st.metric("Tổng điểm", f"{format_score(total_score(response.scores))}/5")
             for score in response.scores:
                 maximum = CRITERION_MAXIMA[score.criterion]
                 st.progress(score.score / maximum, text=f"{score.criterion}: {format_score(score.score)}/{format_score(maximum)}")

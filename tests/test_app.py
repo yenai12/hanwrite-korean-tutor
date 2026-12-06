@@ -68,7 +68,7 @@ class AppTests(unittest.TestCase):
         self.assertEqual(app.session_state.lesson.stage, Stage.SUMMARY)
         self.assertFalse(app.chat_input[0].disabled)
         self.assertEqual(len(app.get("download_button")), 1)
-        self.assertEqual(app.metric[0].value, "4,0/4,5")
+        self.assertEqual(app.metric[0].value, "4,0/5")
         with ZipFile(BytesIO(export_session(app.session_state.lesson))) as document:
             for member in document.namelist():
                 self.assertNotIn(b"server-only-test-secret", document.read(member))
@@ -90,7 +90,7 @@ class AppTests(unittest.TestCase):
             self.assertTrue(any("8 câu" in item.value for item in app.markdown))
             app.chat_input[0].set_value("chấm bài").run()
             self.assertEqual(app.session_state.lesson.final_original, essay)
-            self.assertEqual(app.metric[0].value, "3,0/4,5")
+            self.assertEqual(app.metric[0].value, "3,0/5")
             app.chat_input[0].set_value("Bản mới:\n" + SENTENCES[0]).run()
             self.assertFalse(app.exception)
             self.assertIsNone(app.session_state.lesson.final_response)
@@ -134,7 +134,7 @@ class AppTests(unittest.TestCase):
         self.assertIn(f'<mark class="ai-suspect">{first}</mark>', html)
         self.assertNotIn('<mark class="ai-suspect">저는 학생 이에요.', html)
         self.assertNotIn('class="diff-view"', html)
-        self.assertEqual(app.metric[0].value, "2,9/4,5")
+        self.assertEqual(app.metric[0].value, "2,9/5")
 
     def test_changing_assignment_starts_new_session_with_fixed_questions(self):
         app = self.open_app()

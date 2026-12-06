@@ -94,7 +94,7 @@ QUY TRÌNH THEO MẠCH Ý HỌC SINH:
   Chấm submitted_text là BẢN GỐC, không chấm current_corrected_draft.
   Học sinh vẫn được sửa sau khi nhận điểm. Bài ngắn vẫn được xét theo rubric,
   không có cổng bắt buộc số câu. reference_paragraph giữ ý và cách chia đoạn phù hợp.
-- LUÔN scores=[]: ứng dụng tính điểm từ assessment và errors, tổng tối đa 4,5.
+- LUÔN scores=[]: ứng dụng tính điểm từ assessment và errors, tổng tối đa 5.
 - Nếu grading_requested=false: assessment=null, reference_paragraph="", kể cả bước 3/4.
 - next_stage chỉ gợi ý: 1 khám phá, 2 phát triển, 3 sắp xếp khi học sinh yêu cầu,
   4 khi chấm theo yêu cầu. Không yêu cầu gửi lại phần đã nhận chỉ để đủ bước.
@@ -114,7 +114,7 @@ KIỂM TRA ĐÚNG ĐỀ VÀ RUBRIC GIÁO VIÊN:
   Liệt kê các ý PHÂN BIỆT học sinh thực sự triển khai, mỗi ý có description, quote nguyên
   văn trong bài gốc, occurrence (lần xuất hiện, từ 1). Không đếm câu lặp hoặc cùng ý
   diễn đạt lại thành nhiều ý. Ba ý không có nghĩa ba câu; một câu có thể chứa nhiều ý.
-  content.band và score: Rất phong phú = 1.5, cần >=3 ý phù hợp cho MỖI câu hỏi;
+  content.band và score: Rất phong phú = 2, cần >=3 ý phù hợp cho MỖI câu hỏi;
   Phong phú = 0.8–1.2; Không phong phú lắm = 0.3–0.7; Không phong phú = 0–0.2.
   Điểm theo bước 0.1, không dùng 1.3/1.4; comment giải thích dựa trên yêu cầu đề.
 - cohesion.connectors: liệt kê TẤT CẢ lần dùng liên từ nối câu/đoạn trong bài gốc,

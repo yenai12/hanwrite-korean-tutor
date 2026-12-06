@@ -8,7 +8,7 @@ from assessment import calculate_scores, deduction_rows, total_score
 from authorship import grounded_concerns
 from exporter import export_session
 from models import (AuthorshipConcern, CriterionScore, IdeaEvidence, QuestionReview, TaskRelevance,
-                    TutorReference, WritingError)
+                    TutorReference, TutorResponse, WritingError)
 from prompts import build_context
 from rendering import highlight_suspicions
 from topics import LEVELS
@@ -56,7 +56,7 @@ class RubricTests(unittest.TestCase):
 
     def test_all_content_bands_have_exact_teacher_ranges(self):
         cases = [("Không phong phú", 0), ("Không phong phú", .2), ("Không phong phú lắm", .3),
-                 ("Không phong phú lắm", .7), ("Phong phú", .8), ("Phong phú", 1.2), ("Rất phong phú", 1.5)]
+                 ("Không phong phú lắm", .7), ("Phong phú", .8), ("Phong phú", 1.2), ("Rất phong phú", 2)]
         for band, score in cases:
             with self.subTest(band=band, score=score):
                 response = feedback(PARAGRAPH, final=True)
@@ -68,7 +68,7 @@ class RubricTests(unittest.TestCase):
 
     def test_very_rich_needs_three_distinct_ideas_for_every_question(self):
         response = feedback(PARAGRAPH, final=True)
-        response.assessment.content.band, response.assessment.content.score = "Rất phong phú", 1.5
+        response.assessment.content.band, response.assessment.content.score = "Rất phong phú", 2
         with self.assertRaises(ValueError):
             points(response)
         ideas = [IdeaEvidence(quote=text, description=f"Ý {index}") for index, text in enumerate(SENTENCES[:3])]
@@ -145,6 +145,33 @@ class RubricTests(unittest.TestCase):
         session = apply_response(LearningSession.new("introduction", LEVELS[0]), "Chấm bài:\n" + PARAGRAPH, response)
         self.assertEqual(total_score(session.final_response.scores), 4.0)
         self.assertEqual(len(session.final_response.scores), 3)
+
+    def test_rich_content_reaches_two_and_total_five_in_word(self):
+        response = feedback(PARAGRAPH, final=True)
+        response.assessment.content.band, response.assessment.content.score = "Rất phong phú", 2
+        response.assessment.content.questions[0].ideas = [
+            IdeaEvidence(quote=text, description=f"Ý {index}") for index, text in enumerate(SENTENCES[:3])]
+        response = TutorResponse.model_validate_json(response.model_dump_json())
+        session = apply_response(LearningSession.new("introduction", LEVELS[0]), "Chấm bài:\n" + PARAGRAPH, response)
+        self.assertEqual(session.final_response.scores[0].score, 2)
+        self.assertEqual(total_score(session.final_response.scores), 5)
+        doc = Document(BytesIO(export_session(session)))
+        self.assertIn("Tổng điểm: 5,0/5.", [item.text for item in doc.paragraphs])
+        self.assertEqual(doc.tables[0].rows[1].cells[1].text, "2,0/2,0")
+
+    def test_existing_top_band_grade_upgrades_to_two_without_losing_writing(self):
+        session = LearningSession.new("introduction", LEVELS[0])
+        response = feedback(PARAGRAPH, final=True)
+        response.assessment.content.band, response.assessment.content.score = "Rất phong phú", 1.5
+        response.assessment.content.questions[0].ideas = [
+            IdeaEvidence(quote=text, description=f"Ý {index}") for index, text in enumerate(SENTENCES[:3])]
+        # Mô phỏng phiên đã chấm bằng rubric cũ, trước khi nạp mã mới.
+        session.final_response, session.final_original, session.stage = response, PARAGRAPH, Stage.SUMMARY
+        upgraded = upgrade_session(session)
+        self.assertEqual(upgraded.final_original, PARAGRAPH)
+        self.assertEqual(upgraded.paragraph, PARAGRAPH)
+        self.assertEqual(upgraded.final_response.assessment.content.score, 2)
+        self.assertEqual(total_score(upgraded.final_response.scores), 5)
 
     def test_assignment_does_not_change_with_follow_up_question(self):
         session = LearningSession.new("introduction", LEVELS[0], assignment_prompt="Bạn tên gì?\nBạn sống ở đâu?")

@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 ErrorCategory = Literal["Tiểu từ", "Chia đuôi câu", "Ngữ pháp", "Ngữ cảnh", "Từ vựng", "Chính tả", "Giãn chữ"]
 Criterion = Literal["Nội dung", "Liên kết", "Độ chính xác"]
 CRITERIA = ("Nội dung", "Liên kết", "Độ chính xác")
-CRITERION_MAXIMA = {"Nội dung": 1.5, "Liên kết": 1.0, "Độ chính xác": 2.0}
+CRITERION_MAXIMA = {"Nội dung": 2.0, "Liên kết": 1.0, "Độ chính xác": 2.0}
 
 
 class TextEvidence(BaseModel):
@@ -26,7 +26,7 @@ class QuestionReview(BaseModel):
 
 class ContentReview(BaseModel):
     band: Literal["Rất phong phú", "Phong phú", "Không phong phú lắm", "Không phong phú"]
-    score: float = Field(ge=0, le=1.5, multiple_of=0.1)
+    score: float = Field(ge=0, le=2, multiple_of=0.1)
     questions: list[QuestionReview]
     comment: str
 
@@ -111,7 +111,7 @@ class TutorResponse(BaseModel):
     # Các trường bổ sung giúp ứng dụng lưu lỗi và điểm mà không parse Markdown.
     accepted: bool = Field(description="Chỉ true nếu bài đúng loại yêu cầu, có tiếng Hàn và bám chủ đề; sai ngữ pháp vẫn nhận để sửa.")
     errors: list[WritingError]
-    scores: list[CriterionScore] = Field(default_factory=list, description="Trả []; ứng dụng tự tính ba điểm thành phần theo rubric 4,5 từ assessment và errors.")
+    scores: list[CriterionScore] = Field(default_factory=list, description="Trả []; ứng dụng tự tính ba điểm thành phần theo rubric 5 điểm từ assessment và errors.")
     reference_paragraph: str = Field(description="Bài tham khảo khi chấm bài, có thể nhiều đoạn, giới hạn TOPIK I; lúc khác rỗng.")
     next_question: str = Field(default="", description="Một câu hỏi gợi mở tiếng Việt, có thể kèm tiếng Hàn, dựa trên ý học sinh vừa chia sẻ.")
     outline: list[OutlineItem] = Field(default_factory=list, description="Dàn ý theo mạch học sinh chọn, mỗi ý có trích dẫn làm căn cứ.")
