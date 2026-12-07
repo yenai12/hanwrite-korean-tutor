@@ -9,7 +9,12 @@ from typing import Any
 from dotenv import dotenv_values
 
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
-# Chuyển các cấu hình cũ sang Flash-Lite theo lựa chọn mới của chủ ứng dụng.
+MODEL_PRIORITY_CHAIN = (
+    DEFAULT_MODEL,
+    "gemini-3.8-flash",
+    "gemini-4-hydrogen",
+)
+# Chuyển các cấu hình cũ sang Flash-Lite để luôn khởi đầu từ model ưu tiên 1.
 # Secrets hiện có không cần nhập lại khóa, kể cả khi còn lưu Gemini 3.8 Flash.
 MODEL_MIGRATIONS = {
     "gemini-2.5-flash": DEFAULT_MODEL,

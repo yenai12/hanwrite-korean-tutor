@@ -7,7 +7,7 @@ import httpx
 
 from gemini_service import TutorServiceError, get_tutor_response
 from models import VocabItem
-from settings import DEFAULT_MODEL
+from settings import DEFAULT_MODEL, MODEL_PRIORITY_CHAIN
 from topics import LEVELS
 from workflow import LearningSession
 
@@ -105,8 +105,8 @@ class GeminiServiceTests(unittest.TestCase):
         self.assertEqual(len(requests), 1)
         self.assertIn("gemini-3.5-flash-lite", requests[0].url.path)
 
-    def test_permission_and_quota_errors_never_switch_models(self):
-        for status in (400, 401, 403, 429):
+    def test_permission_errors_never_switch_models(self):
+        for status in (400, 401, 403):
             with self.subTest(status=status):
                 requests = []
                 def handler(request):
@@ -117,26 +117,63 @@ class GeminiServiceTests(unittest.TestCase):
                 self.assertEqual(len(requests), 1)
                 self.retry_sleep.assert_not_called()
 
-    def test_503_retries_same_model_and_input_then_recovers_without_changing_session(self):
+    def test_503_and_429_immediately_fail_over_from_priority_1_to_2_and_3(self):
+        for first_status in (503, 429):
+            with self.subTest(first_status=first_status, target="priority_2"):
+                requests = []
+                def handler(request):
+                    requests.append(request)
+                    if "gemini-3.5-flash-lite" in request.url.path:
+                        return httpx.Response(first_status, json={"error": {"code": first_status, "message": "busy"}})
+                    return httpx.Response(200, json={"candidates": [{"content": {
+                        "role": "model", "parts": [{"text": feedback().model_dump_json()}]}, "finishReason": "STOP"}]})
+                response = self.call_with_transport(handler)
+                self.assertEqual(response.corrected_sentence, SENTENCES[0])
+                self.assertEqual(len(requests), 2)
+                self.assertIn("gemini-3.5-flash-lite", requests[0].url.path)
+                self.assertIn("gemini-3.8-flash", requests[1].url.path)
+                self.assertEqual(requests[0].content, requests[1].content)
+                self.assertEqual(requests[1].headers["x-goog-api-key"], "not-a-real-key")
+                self.retry_sleep.assert_not_called()
+
+        for statuses in ((503, 503), (429, 429), (503, 429), (429, 503)):
+            with self.subTest(statuses=statuses, target="priority_3"):
+                requests = []
+                def handler(request):
+                    requests.append(request)
+                    if len(requests) <= 2:
+                        code = statuses[len(requests) - 1]
+                        return httpx.Response(code, json={"error": {"code": code, "message": "busy"}})
+                    return httpx.Response(200, json={"candidates": [{"content": {
+                        "role": "model", "parts": [{"text": feedback().model_dump_json()}]}, "finishReason": "STOP"}]})
+                response = self.call_with_transport(handler)
+                self.assertEqual(response.corrected_sentence, SENTENCES[0])
+                self.assertEqual(len(requests), 3)
+                for request, expected_model in zip(requests, MODEL_PRIORITY_CHAIN):
+                    self.assertIn(expected_model, request.url.path)
+                self.assertEqual({request.content for request in requests}, {requests[0].content})
+                self.assertEqual({request.headers["x-goog-api-key"] for request in requests}, {"not-a-real-key"})
+                self.retry_sleep.assert_not_called()
+                self.assertEqual(len(self.session.messages), 1)
+                self.assertFalse(self.session.sentences)
+
+    def test_failover_skips_unavailable_priority_2_and_reaches_priority_3(self):
         requests = []
         def handler(request):
             requests.append(request)
-            if len(requests) < 3:
-                return httpx.Response(503, json={"error": {
-                    "code": 503, "status": "UNAVAILABLE", "message": "Temporarily overloaded"}})
+            if "gemini-3.5-flash-lite" in request.url.path:
+                return httpx.Response(503, json={"error": {"code": 503, "message": "overloaded"}})
+            if "gemini-3.8-flash" in request.url.path:
+                return httpx.Response(404, json={"error": {"code": 404, "message": "not found"}})
             return httpx.Response(200, json={"candidates": [{"content": {
                 "role": "model", "parts": [{"text": feedback().model_dump_json()}]}, "finishReason": "STOP"}]})
         response = self.call_with_transport(handler)
         self.assertEqual(response.corrected_sentence, SENTENCES[0])
-        self.assertEqual(len(requests), 3)
-        self.assertEqual({str(request.url) for request in requests}, {str(requests[0].url)})
-        self.assertEqual({request.content for request in requests}, {requests[0].content})
-        self.assertEqual({request.headers["x-goog-api-key"] for request in requests}, {"not-a-real-key"})
-        self.assertEqual([item.args[0] for item in self.retry_sleep.call_args_list], [1.25, 2.25])
-        self.assertEqual(len(self.session.messages), 1)
-        self.assertFalse(self.session.sentences)
+        self.assertEqual([next(m for m in MODEL_PRIORITY_CHAIN if m in req.url.path) for req in requests],
+                         list(MODEL_PRIORITY_CHAIN))
+        self.retry_sleep.assert_not_called()
 
-    def test_persistent_503_stops_after_three_attempts_and_hides_private_error_data(self):
+    def test_persistent_503_stops_after_all_three_models_and_hides_private_error_data(self):
         requests = []
         private_message = "not-a-real-key https://private.example " + SENTENCES[0]
         def handler(request):
@@ -147,7 +184,9 @@ class GeminiServiceTests(unittest.TestCase):
             with self.assertRaises(TutorServiceError) as raised:
                 self.call_with_transport(handler)
         self.assertEqual(len(requests), 3)
-        self.assertEqual(self.retry_sleep.call_count, 2)
+        for request, expected_model in zip(requests, MODEL_PRIORITY_CHAIN):
+            self.assertIn(expected_model, request.url.path)
+        self.retry_sleep.assert_not_called()
         message = str(raised.exception)
         self.assertIn("G503", message)
         self.assertIn("quá tải hoặc tạm gián đoạn", message)
@@ -180,7 +219,9 @@ class GeminiServiceTests(unittest.TestCase):
         with self.assertRaisesRegex(TutorServiceError, "G403"):
             self.call_with_transport(handler)
         self.assertEqual(len(requests), 2)
-        self.assertEqual(self.retry_sleep.call_count, 1)
+        self.assertIn("gemini-3.5-flash-lite", requests[0].url.path)
+        self.assertIn("gemini-3.8-flash", requests[1].url.path)
+        self.retry_sleep.assert_not_called()
 
     def test_missing_key_is_handled_before_network(self):
         with self.assertRaisesRegex(TutorServiceError, "chưa sẵn sàng"):
@@ -220,11 +261,17 @@ class GeminiServiceTests(unittest.TestCase):
             self.call_with_transport(handler)
 
     def test_quota_error_does_not_leak_api_key(self):
+        requests = []
         def handler(request):
+            requests.append(request)
             return httpx.Response(429, json={"error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "message": "not-a-real-key"}})
         with self.assertRaises(TutorServiceError) as raised:
             self.call_with_transport(handler)
+        self.assertEqual(len(requests), 3)
+        for request, expected_model in zip(requests, MODEL_PRIORITY_CHAIN):
+            self.assertIn(expected_model, request.url.path)
         self.assertIn("hạn mức", str(raised.exception))
+        self.assertIn("G429", str(raised.exception))
         self.assertNotIn("not-a-real-key", str(raised.exception))
 
     def test_timeout_is_a_friendly_error(self):

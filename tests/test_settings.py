@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from settings import DEFAULT_MODEL, ServerSettings, load_server_settings, resolve_model_name
+from settings import DEFAULT_MODEL, MODEL_PRIORITY_CHAIN, ServerSettings, load_server_settings, resolve_model_name
 
 
 class ServerSettingsTests(unittest.TestCase):
@@ -99,6 +99,12 @@ class ServerSettingsTests(unittest.TestCase):
             settings = load_server_settings(env_path)
         self.assertEqual(settings.api_key, "bom-secret")
         self.assertEqual(settings.model, DEFAULT_MODEL)
+
+    def test_priority_chain_order_matches_configured_tiers(self):
+        self.assertEqual(
+            MODEL_PRIORITY_CHAIN,
+            ("gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-4-hydrogen"),
+        )
 
 
 if __name__ == "__main__":

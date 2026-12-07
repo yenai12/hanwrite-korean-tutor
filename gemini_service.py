@@ -14,12 +14,13 @@ from pydantic import ValidationError
 from models import TutorResponse
 from level_review import known_level_concerns
 from prompts import SYSTEM_PROMPT, build_context
-from settings import DEFAULT_MODEL, resolve_model_name
+from settings import DEFAULT_MODEL, MODEL_PRIORITY_CHAIN, resolve_model_name
 from workflow import LearningSession, ResponseContractError, validate_response
 
 LOGGER = logging.getLogger(__name__)
-RETRYABLE_STATUS_CODES = frozenset({500, 502, 503, 504})
-RETRY_DELAYS = (1.0, 2.0)  # Hai lần thử lại, tối đa ba lần gửi cho cùng mô hình.
+TRANSIENT_RETRY_CODES = frozenset({500, 502, 504})
+FAILOVER_STATUS_CODES = frozenset({503, 429})
+RETRY_DELAYS = (1.0, 2.0)  # Hai lần thử lại cho lỗi 500/502/504 trên cùng mô hình.
 
 
 class TutorServiceError(Exception):
@@ -27,17 +28,55 @@ class TutorServiceError(Exception):
 
 
 def _generate_with_retry(client, *, model: str, contents: str, config):
-    """Thử lại lỗi máy chủ tạm thời; không đổi bài, schema hay model."""
+    """Thử lại lỗi 500/502/504 tạm thời; 503 và 429 đẩy sang mô hình kế tiếp ngay."""
     for attempt in range(len(RETRY_DELAYS) + 1):
         try:
             return client.models.generate_content(model=model, contents=contents, config=config)
         except errors.APIError as error:
-            if error.code not in RETRYABLE_STATUS_CODES or attempt == len(RETRY_DELAYS):
+            if error.code not in TRANSIENT_RETRY_CODES or attempt == len(RETRY_DELAYS):
                 raise
             # Không log exception: thông báo thô có thể chứa khóa hoặc bài viết.
             LOGGER.warning("Gemini retrying temporary failure (HTTP %s, next attempt %s/3)",
                            error.code, attempt + 2)
             sleep(RETRY_DELAYS[attempt] + uniform(0.0, 0.5))
+
+
+def _candidate_models(selected_model: str) -> list[str]:
+    """Chuỗi mô hình dự phòng theo đúng thứ tự ưu tiên 1 -> 2 -> 3."""
+    return [selected_model, *(model for model in MODEL_PRIORITY_CHAIN if model != selected_model)]
+
+
+def _generate_with_failover(client, *, selected_model: str, contents: str, config):
+    """Đẩy ngay yêu cầu sang model ưu tiên kế tiếp khi gặp 503 hoặc 429."""
+    candidates = _candidate_models(selected_model)
+    last_failover_error = None
+    for index, model_name in enumerate(candidates):
+        try:
+            return _generate_with_retry(client, model=model_name, contents=contents, config=config)
+        except errors.APIError as error:
+            code = error.code if isinstance(error.code, int) and not isinstance(error.code, bool) else 0
+            if index == 0 and code == 404:
+                fallback = _available_fallback(client, selected_model)
+                if fallback is None:
+                    raise
+                # Chỉ có mô hình mặc định đã được xác nhận, không lấy chuỗi lỗi/khóa để log.
+                LOGGER.warning("Gemini selected an available fallback model: %s", fallback)
+                return _generate_with_retry(client, model=fallback, contents=contents, config=config)
+            if code in FAILOVER_STATUS_CODES or (index > 0 and code == 404):
+                if code in FAILOVER_STATUS_CODES:
+                    last_failover_error = error
+                if index + 1 < len(candidates):
+                    next_model = candidates[index + 1]
+                    LOGGER.warning(
+                        "Gemini failing over from model #%s after HTTP %s to %s",
+                        index + 1,
+                        code,
+                        next_model,
+                    )
+                    continue
+                if last_failover_error is not None:
+                    raise last_failover_error
+            raise
 
 
 def _available_fallback(client, failed_model: str) -> str | None:
@@ -107,17 +146,7 @@ def get_tutor_response(session: LearningSession, text: str, api_key: str, model:
                 response_mime_type="application/json",
                 response_json_schema=TutorResponse.model_json_schema(),
             )
-            try:
-                result = _generate_with_retry(client, model=selected_model, contents=contents, config=config)
-            except errors.APIError as first_error:
-                if first_error.code != 404:
-                    raise
-                fallback = _available_fallback(client, selected_model)
-                if fallback is None:
-                    raise
-                # Chỉ có mô hình mặc định đã được xác nhận, không lấy chuỗi lỗi/khóa để log.
-                LOGGER.warning("Gemini selected an available fallback model: %s", fallback)
-                result = _generate_with_retry(client, model=fallback, contents=contents, config=config)
+            result = _generate_with_failover(client, selected_model=selected_model, contents=contents, config=config)
         if not result.text or not result.text.strip():
             raise TutorServiceError("Gemini chưa trả về nội dung. Hãy thử gửi lại bài sau một lúc.")
         response = TutorResponse.model_validate_json(result.text)
