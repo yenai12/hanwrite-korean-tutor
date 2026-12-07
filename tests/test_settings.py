@@ -4,6 +4,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from settings import (
+    DEFAULT_GEMINI_THINKING_LEVEL,
     DEFAULT_MODEL,
     DEFAULT_QWEN_MODEL,
     MODEL_PRIORITY_CHAIN,
@@ -12,6 +13,7 @@ from settings import (
     load_server_settings,
     resolve_model_name,
     resolve_qwen_model_name,
+    resolve_thinking_level,
 )
 
 
@@ -19,7 +21,14 @@ class ServerSettingsTests(unittest.TestCase):
     def setUp(self):
         environment = patch.dict(
             "os.environ",
-            {"GEMINI_API_KEY": "", "GOOGLE_API_KEY": "", "GEMINI_MODEL": "", "GROQ_API_KEY": "", "GROQ_MODEL": ""},
+            {
+                "GEMINI_API_KEY": "",
+                "GOOGLE_API_KEY": "",
+                "GEMINI_MODEL": "",
+                "GEMINI_THINKING_LEVEL": "",
+                "GROQ_API_KEY": "",
+                "GROQ_MODEL": "",
+            },
         )
         environment.start()
         self.addCleanup(environment.stop)
@@ -70,26 +79,29 @@ class ServerSettingsTests(unittest.TestCase):
         self.assertNotIn("hidden-owner-key", str(settings))
 
     def test_legacy_model_in_streamlit_secrets_migrates_without_changing_key(self):
-        for old_model in ("gemini-2.5-flash", "gemini-3.8-flash"):
+        for old_model in ("gemini-2.5-flash", "gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-4.0-hydrogen", "gemini-4-hydrogen-low"):
             with self.subTest(model=old_model), patch("settings.dotenv_values", return_value={}):
                 settings = load_server_settings(self.env_file, {"GEMINI_API_KEY": "owner-cloud-secret",
                                                                "GEMINI_MODEL": old_model})
             self.assertEqual(settings.api_key, "owner-cloud-secret")
             self.assertEqual(settings.model, DEFAULT_MODEL)
-            self.assertEqual(settings.model, "gemini-3.5-flash-lite")
+            self.assertEqual(settings.model, "gemini-4-hydrogen")
+            self.assertEqual(settings.thinking_level, "LOW")
 
     def test_legacy_model_in_dotenv_and_environment_also_migrates(self):
         for source in ("dotenv", "environment"):
-            for old_model in ("gemini-2.5-flash", "gemini-3.8-flash"):
+            for old_model in ("gemini-2.5-flash", "gemini-3.5-flash-lite", "gemini-3.8-flash"):
                 with self.subTest(source=source, model=old_model):
                     local = {"GEMINI_MODEL": f"models/{old_model}"} if source == "dotenv" else {}
                     environment = {"GEMINI_MODEL": old_model} if source == "environment" else {}
                     with patch("settings.dotenv_values", return_value=local), patch.dict("os.environ", environment):
-                        self.assertEqual(load_server_settings(self.env_file).model, "gemini-3.5-flash-lite")
+                        self.assertEqual(load_server_settings(self.env_file).model, "gemini-4-hydrogen")
 
     def test_custom_model_selection_is_preserved_and_model_prefix_is_supported(self):
-        self.assertEqual(resolve_model_name(" models/gemini-3.5-flash-lite "), "gemini-3.5-flash-lite")
+        self.assertEqual(resolve_model_name(" models/gemini-4-hydrogen "), "gemini-4-hydrogen")
         self.assertEqual(resolve_model_name("custom-model"), "custom-model")
+        self.assertEqual(resolve_thinking_level("low"), "LOW")
+        self.assertEqual(resolve_thinking_level("invalid"), DEFAULT_GEMINI_THINKING_LEVEL)
 
     def test_dotenv_google_api_key_beats_environment_and_cloud_gemini_api_key(self):
         with patch("settings.dotenv_values", return_value={"GOOGLE_API_KEY": "dotenv-google-secret"}), \
@@ -115,8 +127,9 @@ class ServerSettingsTests(unittest.TestCase):
     def test_priority_chain_order_matches_configured_tiers(self):
         self.assertEqual(
             MODEL_PRIORITY_CHAIN,
-            ("gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-4-hydrogen"),
+            ("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"),
         )
+        self.assertEqual(DEFAULT_GEMINI_THINKING_LEVEL, "LOW")
         self.assertEqual(
             QWEN_PRIORITY_CHAIN,
             ("qwen/qwen3.8-27b", "qwen/qwen3-32b"),

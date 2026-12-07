@@ -14,17 +14,22 @@ QWEN_PRIORITY_CHAIN = (
     "qwen/qwen3-32b",
 )
 
-DEFAULT_MODEL = "gemini-3.5-flash-lite"
+DEFAULT_MODEL = "gemini-4-hydrogen"
+DEFAULT_GEMINI_THINKING_LEVEL = "LOW"
+_VALID_THINKING_LEVELS = frozenset({"MINIMAL", "LOW", "MEDIUM", "HIGH", "XHIGH"})
 MODEL_PRIORITY_CHAIN = (
     DEFAULT_MODEL,
     "gemini-3.8-flash",
-    "gemini-4-hydrogen",
+    "gemini-3.5-flash-lite",
 )
-# Chuyển các cấu hình cũ sang Flash-Lite để luôn khởi đầu từ model ưu tiên 1 của nhánh Gemini.
-# Secrets hiện có không cần nhập lại khóa, kể cả khi còn lưu Gemini 3.8 Flash.
+# Chuyển các cấu hình cũ sang Gemini 4 Hydrogen (Low) làm điểm bắt đầu của nhánh Gemini.
 MODEL_MIGRATIONS = {
     "gemini-2.5-flash": DEFAULT_MODEL,
+    "gemini-3.5-flash-lite": DEFAULT_MODEL,
     "gemini-3.8-flash": DEFAULT_MODEL,
+    "gemini-4.0-hydrogen": DEFAULT_MODEL,
+    "gemini-4-hydrogen-low": DEFAULT_MODEL,
+    "gemini-4.0-hydrogen-low": DEFAULT_MODEL,
 }
 
 
@@ -40,10 +45,16 @@ def resolve_model_name(value: str) -> str:
     return MODEL_MIGRATIONS.get(name.lower(), name) or DEFAULT_MODEL
 
 
+def resolve_thinking_level(value: str) -> str:
+    level = value.strip().upper()
+    return level if level in _VALID_THINKING_LEVELS else DEFAULT_GEMINI_THINKING_LEVEL
+
+
 @dataclass(frozen=True)
 class ServerSettings:
     api_key: str = field(default="", repr=False)
     model: str = DEFAULT_MODEL
+    thinking_level: str = DEFAULT_GEMINI_THINKING_LEVEL
     groq_api_key: str = field(default="", repr=False)
     groq_model: str = DEFAULT_QWEN_MODEL
 
@@ -87,6 +98,7 @@ def load_server_settings(env_file: Path, cloud_secrets: Mapping[str, Any] | None
     return ServerSettings(
         api_key=setting("GEMINI_API_KEY", "GOOGLE_API_KEY"),
         model=resolve_model_name(setting("GEMINI_MODEL")),
+        thinking_level=resolve_thinking_level(setting("GEMINI_THINKING_LEVEL")),
         groq_api_key=setting("GROQ_API_KEY"),
         groq_model=resolve_qwen_model_name(setting("GROQ_MODEL")),
     )

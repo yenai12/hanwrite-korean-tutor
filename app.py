@@ -12,7 +12,7 @@ from assessment import deduction_rows, format_score, total_score
 from models import CRITERION_MAXIMA
 from gemini_service import TutorServiceError, get_tutor_response
 from rendering import character_counts, highlight_review, sentence_count
-from settings import ServerSettings, load_server_settings
+from settings import DEFAULT_GEMINI_THINKING_LEVEL, ServerSettings, load_server_settings
 from topics import LEVELS, TOPIC_BY_ID, TOPIC_GROUPS
 from workflow import (LearningSession, ResponseContractError, STAGE_NAMES, WRITING_TYPES, Stage, apply_control_request,
                       apply_response, combined_review, default_assignment, upgrade_session)
@@ -171,11 +171,12 @@ def render_chat(session, settings: ServerSettings):
             st.rerun()
         try:
             with st.spinner("Gia sư đang đọc bài của bạn…"):
-                provider_kwargs = (
-                    {"groq_api_key": settings.groq_api_key, "groq_model": settings.groq_model}
-                    if settings.groq_api_key
-                    else {}
-                )
+                provider_kwargs = {}
+                if settings.groq_api_key:
+                    provider_kwargs["groq_api_key"] = settings.groq_api_key
+                    provider_kwargs["groq_model"] = settings.groq_model
+                if settings.thinking_level != DEFAULT_GEMINI_THINKING_LEVEL:
+                    provider_kwargs["thinking_level"] = settings.thinking_level
                 response = get_tutor_response(session, text, settings.api_key, settings.model, **provider_kwargs)
                 updated = apply_response(session, text, response)
             st.session_state.lesson = updated

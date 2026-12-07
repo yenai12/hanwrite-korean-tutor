@@ -21,7 +21,8 @@ Khi dùng Streamlit Cloud, lưu khóa một lần trong **App settings → Secre
 GROQ_API_KEY = "DAN_KHOA_GROQ_CUA_BAN_VAO_DAY"
 GROQ_MODEL = "qwen/qwen3.8-27b"
 GEMINI_API_KEY = "DAN_KHOA_GEMINI_DU_PHONG_NEU_CO"
-GEMINI_MODEL = "gemini-3.5-flash-lite"
+GEMINI_MODEL = "gemini-4-hydrogen"
+GEMINI_THINKING_LEVEL = "LOW"
 ```
 
 Giá trị trong Secrets tiếp tục được dùng khi mở phiên học mới hoặc khởi động lại ứng dụng. Ứng dụng không đặt thời hạn riêng cho khóa; khóa vẫn cần còn hiệu lực và còn hạn mức từ Google. Chỉ chủ ứng dụng cấu hình Secrets; người học vào trang và dùng gia sư trực tiếp. Nếu chưa có khóa, chức năng chat tạm khóa với thông báo chung, không hiển thị cấu hình hay yêu cầu học sinh nhập khóa.
@@ -40,7 +41,7 @@ Mở địa chỉ Streamlit in ra, mặc định [localhost:8501](http://localho
 
 Trên macOS/Linux: tạo môi trường bằng `python3 -m venv .venv`, sau đó dùng `.venv/bin/python -m pip install --upgrade -r requirements.txt` và `.venv/bin/python -m streamlit run app.py`.
 
-Khi có `GROQ_API_KEY`, ứng dụng ưu tiên gọi dòng **Qwen miễn phí trên Groq** theo thứ tự **`qwen/qwen3.8-27b` → `qwen/qwen3-32b`** (hỗ trợ JSON Schema `strict: true` / `json_object` qua `httpx`). Nếu gặp lỗi `503`, `429` (hoặc `404`), yêu cầu được đẩy ngay sang model Qwen kế tiếp và sau đó dự phòng sang chuỗi Gemini (**`gemini-3.5-flash-lite` → `gemini-3.8-flash` → `gemini-4-hydrogen`**) nếu có `GEMINI_API_KEY`. Nếu chỉ cấu hình `GEMINI_API_KEY`, ứng dụng dùng trực tiếp chuỗi Gemini này. Các cấu hình cũ `gemini-2.5-flash` và `gemini-3.8-flash` (kể cả tiền tố `models/`) vẫn tự chuyển sang `gemini-3.5-flash-lite` cho nhánh Gemini. SDK Gemini sử dụng `from google import genai` (`google-genai 3.7.0`, `streamlit 1.68.0`).
+Khi có `GROQ_API_KEY`, ứng dụng ưu tiên gọi dòng **Qwen miễn phí trên Groq** theo thứ tự **`qwen/qwen3.8-27b` → `qwen/qwen3-32b`** (hỗ trợ JSON Schema `strict: true` / `json_object` qua `httpx`). Nếu gặp lỗi `503`, `429` (hoặc `404`), yêu cầu được đẩy ngay sang model Qwen kế tiếp và sau đó dự phòng sang chuỗi Gemini (**`gemini-4-hydrogen` (`thinking_level: LOW`) → `gemini-3.8-flash` → `gemini-3.5-flash-lite`**) nếu có `GEMINI_API_KEY`. Nếu chỉ cấu hình `GEMINI_API_KEY`, ứng dụng dùng trực tiếp chuỗi Gemini này. Các cấu hình cũ `gemini-2.5-flash`, `gemini-3.5-flash-lite` và `gemini-3.8-flash` (kể cả tiền tố `models/`) tự chuyển sang `gemini-4-hydrogen` cho nhánh Gemini. SDK Gemini sử dụng `from google import genai` (`google-genai 3.7.0`, `streamlit 1.68.0`).
 
 Tham khảo: [Google: Gemini 3.5 Flash-Lite](https://aistudio.google.com/docs/models/gemini-3.5-flash-lite). Yêu cầu API giữ tham số lấy mẫu mặc định, không gửi `temperature`, `top_p`, `top_k` tùy chỉnh; quy tắc sư phạm và JSON Schema vẫn được giữ.
 
@@ -106,13 +107,13 @@ Nếu đã gửi được tin nhắn nhưng gặp lỗi, xem mã hỗ trợ tron
 | G503 | Dịch vụ AI tạm quá tải hoặc gián đoạn | Ứng dụng đã đẩy ngay sang các mô hình dự phòng; chờ một lúc rồi gửi lại bài, không cần thay khóa chỉ vì mã này |
 | R001 | Dữ liệu nhận xét chưa xử lý được trong ứng dụng | Bản nháp giữ nguyên, nội dung chưa gửi được giữ để sao chép thử lại; chỉ báo mã hỗ trợ |
 
-Khi một mô hình trả về lỗi `503` hoặc `429`, ứng dụng lập tức đẩy yêu cầu sang mô hình ưu tiên kế tiếp trong chuỗi (**Qwen trên Groq: `qwen/qwen3.8-27b` → `qwen/qwen3-32b`**, sau đó nếu có `GEMINI_API_KEY` sẽ chuyển tiếp sang **`gemini-3.5-flash-lite` → `gemini-3.8-flash` → `gemini-4-hydrogen`**) mà không chờ chậm, giữ nguyên bài viết và JSON Schema. Với lỗi máy chủ tạm thời `500`, `502`, `504`, ứng dụng tự thử lại tối đa hai lần (ba lần gửi), chờ khoảng 1 rồi 2 giây kèm độ lệch ngẫu nhiên nhỏ trên cùng mô hình. Không cập nhật phiên học cho đến khi nhận phản hồi hợp lệ; không thử lại hoặc đổi mô hình khi gặp `400`, `401`, `403`. Nếu tất cả đều lỗi, bản nháp và nội dung chưa gửi được giữ để sao chép gửi lại.
+Khi một mô hình trả về lỗi `503` hoặc `429`, ứng dụng lập tức đẩy yêu cầu sang mô hình ưu tiên kế tiếp trong chuỗi (**Qwen trên Groq: `qwen/qwen3.8-27b` → `qwen/qwen3-32b`**, sau đó nếu có `GEMINI_API_KEY` sẽ chuyển tiếp sang **`gemini-4-hydrogen` (Low) → `gemini-3.8-flash` → `gemini-3.5-flash-lite`**) mà không chờ chậm, giữ nguyên bài viết và JSON Schema. Với lỗi máy chủ tạm thời `500`, `502`, `504`, ứng dụng tự thử lại tối đa hai lần (ba lần gửi), chờ khoảng 1 rồi 2 giây kèm độ lệch ngẫu nhiên nhỏ trên cùng mô hình. Không cập nhật phiên học cho đến khi nhận phản hồi hợp lệ; không thử lại hoặc đổi mô hình khi gặp `400`, `401`, `403`. Nếu tất cả đều lỗi, bản nháp và nội dung chưa gửi được giữ để sao chép gửi lại.
 
 Log máy chủ chỉ ghi mã HTTP, số lần thử lại hoặc tên mô hình công khai khi chuyển dự phòng (hoặc thông báo cố định `R001`), không ghi khóa, URL yêu cầu, bài viết hoặc exception thô. Retry mặc định của SDK được tắt để tránh log thông báo lỗi thô; ứng dụng quản lý retry và chuyển mô hình có kiểm soát. Khi cần hỗ trợ, chỉ chia sẻ mã lỗi; không gửi khóa hoặc ảnh chụp nội dung Secrets.
 
 Streamlit có thể nạp lại các mô-đun trong khi phiên học vẫn giữ dữ liệu cũ. Hai lớp Pydantic cùng tên trước/sau reload có danh tính Python khác nhau, làm dữ liệu lồng trong `WritingReview` bị từ chối với `model_type`. Trước khi tạo bản nhận xét, ứng dụng chuyển các model lồng sang dict/list thuần rồi kiểm tra lại đầy đủ theo schema hiện tại. Không dùng `model_construct` để bỏ validation và không xóa bài để xử lý lỗi. Nếu dữ liệu vẫn không hợp lệ tại bước cập nhật phiên, giao diện trả `R001`, giữ bản nháp/nội dung gửi và không hiển thị traceback chứa dữ liệu.
 
-Nếu `gemini-3.5-flash-lite` trả `404` ngay từ đầu, ứng dụng giữ đúng lựa chọn và trả `G404` để chủ ứng dụng kiểm tra quyền truy cập; không tự đổi sang mô hình khác. Với một tên mô hình tùy chỉnh khác bị lỗi `404` ngay từ đầu, ứng dụng đọc tối đa 200 mục từ `models.list` bằng chính khóa máy chủ, chỉ khôi phục sang `gemini-3.5-flash-lite` nếu API xác nhận mô hình này có trong danh sách và hỗ trợ `generateContent`. Chỉ thử khôi phục một lần, giữ nguyên bài viết và JSON Schema; không đổi mô hình khi gặp `401`, `403`. Dòng log chuyển mô hình chỉ ghi tên mô hình công khai, không ghi khóa.
+Nếu `gemini-4-hydrogen` trả `404` ngay từ đầu ở nhánh Gemini, ứng dụng giữ đúng lựa chọn và trả `G404` để chủ ứng dụng kiểm tra quyền truy cập; không tự đổi sang mô hình khác. Với một tên mô hình tùy chỉnh khác bị lỗi `404` ngay từ đầu, ứng dụng đọc tối đa 200 mục từ `models.list` bằng chính khóa máy chủ, chỉ khôi phục sang `gemini-4-hydrogen` nếu API xác nhận mô hình này có trong danh sách và hỗ trợ `generateContent`. Chỉ thử khôi phục một lần, giữ nguyên bài viết và JSON Schema; không đổi mô hình khi gặp `401`, `403`. Dòng log chuyển mô hình chỉ ghi tên mô hình công khai, không ghi khóa.
 
 ## Chủ đề theo giáo trình
 

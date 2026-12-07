@@ -57,7 +57,8 @@ class GeminiServiceTests(unittest.TestCase):
             self.assertIn("systemInstruction", body)
             self.assertNotIn("not-a-real-key", json.dumps(body))
             self.assertIn(DEFAULT_MODEL, str(request.url))
-            self.assertIn("gemini-3.5-flash-lite", request.url.path)
+            self.assertIn("gemini-4-hydrogen", request.url.path)
+            self.assertEqual(config["thinkingConfig"]["thinking_level"], "LOW")
             for deprecated in ("temperature", "topP", "topK"):
                 self.assertNotIn(deprecated, config)
             return httpx.Response(200, json={"candidates": [{
@@ -66,15 +67,18 @@ class GeminiServiceTests(unittest.TestCase):
         response = self.call_with_transport(handler)
         self.assertEqual(response.corrected_sentence, SENTENCES[0])
 
-    def test_previous_application_models_use_requested_flash_lite(self):
+    def test_previous_application_models_use_hydrogen_low(self):
         def handler(request):
+            body = json.loads(request.content)
             self.assertIn(DEFAULT_MODEL, request.url.path)
+            self.assertEqual(body["generationConfig"]["thinkingConfig"]["thinking_level"], "LOW")
             self.assertNotIn("gemini-2.5-flash:", request.url.path)
+            self.assertNotIn("gemini-3.5-flash-lite:", request.url.path)
             self.assertNotIn("gemini-3.8-flash:", request.url.path)
             return httpx.Response(200, json={"candidates": [{
                 "content": {"role": "model", "parts": [{"text": feedback().model_dump_json()}]},
                 "finishReason": "STOP"}]})
-        for old_model in ("gemini-2.5-flash", "gemini-3.8-flash"):
+        for old_model in ("gemini-2.5-flash", "gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-4.0-hydrogen", "gemini-4-hydrogen-low"):
             with self.subTest(model=old_model):
                 self.call_with_transport(handler, model=old_model)
 
@@ -95,7 +99,15 @@ class GeminiServiceTests(unittest.TestCase):
         response = self.call_with_transport(handler, model="unavailable-custom-model")
         self.assertEqual(response.corrected_sentence, SENTENCES[0])
         self.assertEqual([item.method for item in requests], ["POST", "GET", "POST"])
-        self.assertEqual(json.loads(requests[0].content), json.loads(requests[2].content))
+        first_payload = json.loads(requests[0].content)
+        fallback_payload = json.loads(requests[2].content)
+        self.assertEqual(first_payload["contents"], fallback_payload["contents"])
+        self.assertEqual(first_payload["systemInstruction"], fallback_payload["systemInstruction"])
+        self.assertEqual(
+            fallback_payload["generationConfig"].pop("thinkingConfig"),
+            {"thinking_level": "LOW"},
+        )
+        self.assertEqual(first_payload["generationConfig"], fallback_payload["generationConfig"])
 
     def test_404_does_not_select_embedding_or_unlisted_expensive_models(self):
         requests = []
@@ -110,7 +122,7 @@ class GeminiServiceTests(unittest.TestCase):
             self.call_with_transport(handler, model="unavailable-custom-model")
         self.assertEqual([item.method for item in requests], ["POST", "GET"])
 
-    def test_flash_lite_unavailable_does_not_silently_switch_to_other_models(self):
+    def test_default_gemini_unavailable_does_not_silently_switch_to_other_models(self):
         requests = []
         def handler(request):
             requests.append(request)
@@ -118,7 +130,7 @@ class GeminiServiceTests(unittest.TestCase):
         with self.assertRaisesRegex(TutorServiceError, "G404"):
             self.call_with_transport(handler)
         self.assertEqual(len(requests), 1)
-        self.assertIn("gemini-3.5-flash-lite", requests[0].url.path)
+        self.assertIn("gemini-4-hydrogen", requests[0].url.path)
 
     def test_permission_errors_never_switch_models(self):
         for status in (400, 401, 403):
@@ -138,14 +150,14 @@ class GeminiServiceTests(unittest.TestCase):
                 requests = []
                 def handler(request):
                     requests.append(request)
-                    if "gemini-3.5-flash-lite" in request.url.path:
+                    if "gemini-4-hydrogen" in request.url.path:
                         return httpx.Response(first_status, json={"error": {"code": first_status, "message": "busy"}})
                     return httpx.Response(200, json={"candidates": [{"content": {
                         "role": "model", "parts": [{"text": feedback().model_dump_json()}]}, "finishReason": "STOP"}]})
                 response = self.call_with_transport(handler)
                 self.assertEqual(response.corrected_sentence, SENTENCES[0])
                 self.assertEqual(len(requests), 2)
-                self.assertIn("gemini-3.5-flash-lite", requests[0].url.path)
+                self.assertIn("gemini-4-hydrogen", requests[0].url.path)
                 self.assertIn("gemini-3.8-flash", requests[1].url.path)
                 self.assertEqual(requests[0].content, requests[1].content)
                 self.assertEqual(requests[1].headers["x-goog-api-key"], "not-a-real-key")
@@ -176,7 +188,7 @@ class GeminiServiceTests(unittest.TestCase):
         requests = []
         def handler(request):
             requests.append(request)
-            if "gemini-3.5-flash-lite" in request.url.path:
+            if "gemini-4-hydrogen" in request.url.path:
                 return httpx.Response(503, json={"error": {"code": 503, "message": "overloaded"}})
             if "gemini-3.8-flash" in request.url.path:
                 return httpx.Response(404, json={"error": {"code": 404, "message": "not found"}})
@@ -234,7 +246,7 @@ class GeminiServiceTests(unittest.TestCase):
         with self.assertRaisesRegex(TutorServiceError, "G403"):
             self.call_with_transport(handler)
         self.assertEqual(len(requests), 2)
-        self.assertIn("gemini-3.5-flash-lite", requests[0].url.path)
+        self.assertIn("gemini-4-hydrogen", requests[0].url.path)
         self.assertIn("gemini-3.8-flash", requests[1].url.path)
         self.retry_sleep.assert_not_called()
 
@@ -418,7 +430,7 @@ class GeminiServiceTests(unittest.TestCase):
             [
                 ("groq", "qwen/qwen3.8-27b"),
                 ("groq", "qwen/qwen3-32b"),
-                ("gemini", "gemini-3.5-flash-lite"),
+                ("gemini", "gemini-4-hydrogen"),
                 ("gemini", "gemini-3.8-flash"),
             ],
         )

@@ -17,12 +17,14 @@ from models import TutorResponse
 from level_review import known_level_concerns
 from prompts import SYSTEM_PROMPT, build_context
 from settings import (
+    DEFAULT_GEMINI_THINKING_LEVEL,
     DEFAULT_MODEL,
     DEFAULT_QWEN_MODEL,
     MODEL_PRIORITY_CHAIN,
     QWEN_PRIORITY_CHAIN,
     resolve_model_name,
     resolve_qwen_model_name,
+    resolve_thinking_level,
 )
 from workflow import LearningSession, ResponseContractError, validate_response
 
@@ -183,6 +185,23 @@ def _available_fallback(client, failed_model: str) -> str | None:
     return None
 
 
+def _gemini_config_for(model_name: str, thinking_level: str) -> types.GenerateContentConfig:
+    supports_thinking = model_name in MODEL_PRIORITY_CHAIN or model_name.startswith(("gemini-3", "gemini-4"))
+    thinking_config = (
+        types.ThinkingConfig(thinking_level=resolve_thinking_level(thinking_level))
+        if supports_thinking
+        else None
+    )
+    return types.GenerateContentConfig(
+        system_instruction=SYSTEM_PROMPT,
+        # Gemini mới không dùng temperature/top_p/top_k tùy chỉnh.
+        max_output_tokens=16384,
+        response_mime_type="application/json",
+        response_json_schema=TutorResponse.model_json_schema(),
+        thinking_config=thinking_config,
+    )
+
+
 def _execute_candidates(
     http_client: httpx.Client,
     *,
@@ -190,15 +209,9 @@ def _execute_candidates(
     contents: str,
     gemini_key: str,
     groq_key: str,
+    thinking_level: str = DEFAULT_GEMINI_THINKING_LEVEL,
 ) -> str:
     """Chạy lần lượt các model ưu tiên; đẩy ngay sang model kế tiếp khi gặp 503/429."""
-    gemini_config = types.GenerateContentConfig(
-        system_instruction=SYSTEM_PROMPT,
-        # Gemini mới không dùng temperature/top_p/top_k tùy chỉnh.
-        max_output_tokens=16384,
-        response_mime_type="application/json",
-        response_json_schema=TutorResponse.model_json_schema(),
-    )
     gemini_client = None
     last_failover_code: int | None = None
     try:
@@ -219,9 +232,10 @@ def _execute_candidates(
                             httpx_client=http_client,
                         ),
                     )
+                gemini_config = _gemini_config_for(model_name, thinking_level)
                 result = _call_with_retry(
-                    lambda m=model_name: gemini_client.models.generate_content(
-                        model=m, contents=contents, config=gemini_config
+                    lambda m=model_name, cfg=gemini_config: gemini_client.models.generate_content(
+                        model=m, contents=contents, config=cfg
                     )
                 )
                 return result.text or ""
@@ -232,9 +246,10 @@ def _execute_candidates(
                     if fallback is None:
                         raise
                     LOGGER.warning("Gemini selected an available fallback model: %s", fallback)
+                    fallback_config = _gemini_config_for(fallback, thinking_level)
                     result = _call_with_retry(
                         lambda: gemini_client.models.generate_content(
-                            model=fallback, contents=contents, config=gemini_config
+                            model=fallback, contents=contents, config=fallback_config
                         )
                     )
                     return result.text or ""
@@ -295,6 +310,7 @@ def get_tutor_response(
     *,
     groq_api_key: str = "",
     groq_model: str = DEFAULT_QWEN_MODEL,
+    thinking_level: str = DEFAULT_GEMINI_THINKING_LEVEL,
 ) -> TutorResponse:
     clean_gemini_key = api_key.strip()
     clean_groq_key = groq_api_key.strip()
@@ -320,6 +336,7 @@ def get_tutor_response(
                 contents=contents,
                 gemini_key=clean_gemini_key,
                 groq_key=clean_groq_key,
+                thinking_level=thinking_level,
             )
         if not raw_text or not raw_text.strip():
             raise TutorServiceError("Dịch vụ AI chưa trả về nội dung. Hãy thử gửi lại bài sau một lúc.")
