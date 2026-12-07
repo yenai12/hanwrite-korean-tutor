@@ -7,7 +7,7 @@ import httpx
 
 from gemini_service import TutorServiceError, get_tutor_response
 from models import VocabItem
-from settings import DEFAULT_MODEL, MODEL_PRIORITY_CHAIN
+from settings import DEFAULT_MODEL, DEFAULT_QWEN_MODEL, MODEL_PRIORITY_CHAIN, QWEN_PRIORITY_CHAIN
 from topics import LEVELS
 from workflow import LearningSession
 
@@ -26,11 +26,26 @@ class GeminiServiceTests(unittest.TestCase):
         jitter.start()
         self.addCleanup(jitter.stop)
 
-    def call_with_transport(self, handler, model=DEFAULT_MODEL):
+    def call_with_transport(
+        self,
+        handler,
+        model=DEFAULT_MODEL,
+        *,
+        api_key="not-a-real-key",
+        groq_api_key="",
+        groq_model=DEFAULT_QWEN_MODEL,
+    ):
         client = REAL_HTTPX_CLIENT(transport=httpx.MockTransport(handler))
         # Thay tham chiếu module cục bộ, giữ nguyên class HTTPX thật cho validator SDK.
         with patch("gemini_service.httpx", SimpleNamespace(Client=lambda **kwargs: client, HTTPError=httpx.HTTPError)):
-            return get_tutor_response(self.session, SENTENCES[0], "not-a-real-key", model)
+            return get_tutor_response(
+                self.session,
+                SENTENCES[0],
+                api_key,
+                model,
+                groq_api_key=groq_api_key,
+                groq_model=groq_model,
+            )
 
     def test_real_sdk_generates_schema_and_parses_mock_http_response(self):
         def handler(request):
@@ -335,6 +350,115 @@ class GeminiServiceTests(unittest.TestCase):
         self.assertEqual(actual.corrected_sentence, SENTENCES[0])
         with self.assertRaisesRegex(TutorServiceError, "chưa sẵn sàng"):
             get_tutor_response(self.session, SENTENCES[0], "not-a-real-key", "   ")
+
+    def test_groq_qwen_primary_sends_strict_schema_and_strips_think_block(self):
+        seen = []
+        def handler(request):
+            seen.append(request)
+            self.assertEqual(str(request.url), "https://api.groq.com/openai/v1/chat/completions")
+            self.assertEqual(request.headers["authorization"], "Bearer groq-secret")
+            body = json.loads(request.content)
+            self.assertEqual(body["model"], DEFAULT_QWEN_MODEL)
+            self.assertEqual(body["response_format"]["type"], "json_schema")
+            json_schema = body["response_format"]["json_schema"]
+            self.assertTrue(json_schema["strict"])
+            schema = json_schema["schema"]
+            self.assertFalse(schema["additionalProperties"])
+            self.assertEqual(set(schema["required"]), set(schema["properties"]))
+            for definition in schema["$defs"].values():
+                self.assertFalse(definition["additionalProperties"])
+                self.assertEqual(set(definition["required"]), set(definition["properties"]))
+                for prop in definition["properties"].values():
+                    for unsupported in ("default", "multipleOf", "minimum", "maximum", "minLength"):
+                        self.assertNotIn(unsupported, prop)
+            wrapped = f"<think>reasoning</think>\n```json\n{feedback().model_dump_json()}\n```"
+            return httpx.Response(200, json={"choices": [{"message": {"content": wrapped}}]})
+        actual = self.call_with_transport(handler, api_key="", groq_api_key="groq-secret")
+        self.assertEqual(actual.corrected_sentence, SENTENCES[0])
+        self.assertEqual(len(seen), 1)
+        self.retry_sleep.assert_not_called()
+
+    def test_groq_qwen_503_and_429_immediately_fail_over_to_second_qwen_then_gemini(self):
+        for status in (503, 429):
+            with self.subTest(status=status):
+                calls = []
+                def handler(request):
+                    body = json.loads(request.content)
+                    if "groq.com" in str(request.url):
+                        calls.append(("groq", body["model"]))
+                        if body["model"] == QWEN_PRIORITY_CHAIN[0]:
+                            return httpx.Response(status, json={"error": {"message": "busy"}})
+                        return httpx.Response(200, json={"choices": [{"message": {"content": feedback().model_dump_json()}}]})
+                    calls.append(("gemini", str(request.url)))
+                    return httpx.Response(500)
+                actual = self.call_with_transport(handler, groq_api_key="groq-secret")
+                self.assertEqual(actual.corrected_sentence, SENTENCES[0])
+                self.assertEqual(calls, [("groq", QWEN_PRIORITY_CHAIN[0]), ("groq", QWEN_PRIORITY_CHAIN[1])])
+                self.retry_sleep.assert_not_called()
+
+        calls = []
+        def all_qwen_busy_handler(request):
+            body = json.loads(request.content)
+            if "groq.com" in str(request.url):
+                calls.append(("groq", body["model"]))
+                return httpx.Response(429, json={"error": {"message": "groq-secret quota"}})
+            for model_name in MODEL_PRIORITY_CHAIN:
+                if model_name in request.url.path:
+                    calls.append(("gemini", model_name))
+                    if model_name == MODEL_PRIORITY_CHAIN[0]:
+                        return httpx.Response(503, json={"error": {"code": 503, "message": "overloaded"}})
+                    return httpx.Response(200, json={"candidates": [{
+                        "content": {"role": "model", "parts": [{"text": feedback().model_dump_json()}]}, "finishReason": "STOP"}]})
+            raise AssertionError("Unexpected request URL")
+
+        actual = self.call_with_transport(all_qwen_busy_handler, groq_api_key="groq-secret")
+        self.assertEqual(actual.corrected_sentence, SENTENCES[0])
+        self.assertEqual(
+            calls,
+            [
+                ("groq", "qwen/qwen3.8-27b"),
+                ("groq", "qwen/qwen3-32b"),
+                ("gemini", "gemini-3.5-flash-lite"),
+                ("gemini", "gemini-3.8-flash"),
+            ],
+        )
+        self.retry_sleep.assert_not_called()
+
+    def test_groq_schema_400_falls_back_to_json_object_and_auth_error_never_leaks(self):
+        requests = []
+        def schema_fallback_handler(request):
+            body = json.loads(request.content)
+            requests.append(body["response_format"]["type"])
+            if len(requests) == 1:
+                return httpx.Response(400, json={"error": {"message": "json_schema strict mode unsupported"}})
+            return httpx.Response(200, json={"choices": [{"message": {"content": feedback().model_dump_json()}}]})
+        actual = self.call_with_transport(schema_fallback_handler, api_key="", groq_api_key="groq-secret")
+        self.assertEqual(actual.corrected_sentence, SENTENCES[0])
+        self.assertEqual(requests, ["json_schema", "json_object"])
+
+        auth_calls = []
+        def auth_handler(request):
+            auth_calls.append(str(request.url))
+            return httpx.Response(401, json={"error": {"message": "Invalid API Key groq-secret"}})
+        with self.assertRaises(TutorServiceError) as raised:
+            self.call_with_transport(auth_handler, groq_api_key="groq-secret")
+        self.assertEqual(len(auth_calls), 1)
+        self.assertIn("G401", str(raised.exception))
+        self.assertNotIn("groq-secret", str(raised.exception))
+
+    def test_groq_only_persistent_429_reports_g429_without_leaking_key(self):
+        calls = []
+        def handler(request):
+            calls.append(json.loads(request.content)["model"])
+            return httpx.Response(429, json={"error": {"message": "groq-secret exhausted " + SENTENCES[0]}})
+        with self.assertLogs("gemini_service", level="WARNING") as logs:
+            with self.assertRaises(TutorServiceError) as raised:
+                self.call_with_transport(handler, api_key="", groq_api_key="groq-secret")
+        self.assertEqual(calls, list(QWEN_PRIORITY_CHAIN))
+        self.assertIn("G429", str(raised.exception))
+        for text in (str(raised.exception), "\n".join(logs.output)):
+            self.assertNotIn("groq-secret", text)
+            self.assertNotIn(SENTENCES[0], text)
 
 
 if __name__ == "__main__":

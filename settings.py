@@ -8,18 +8,29 @@ from typing import Any
 
 from dotenv import dotenv_values
 
+DEFAULT_QWEN_MODEL = "qwen/qwen3.8-27b"
+QWEN_PRIORITY_CHAIN = (
+    DEFAULT_QWEN_MODEL,
+    "qwen/qwen3-32b",
+)
+
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
 MODEL_PRIORITY_CHAIN = (
     DEFAULT_MODEL,
     "gemini-3.8-flash",
     "gemini-4-hydrogen",
 )
-# Chuyển các cấu hình cũ sang Flash-Lite để luôn khởi đầu từ model ưu tiên 1.
+# Chuyển các cấu hình cũ sang Flash-Lite để luôn khởi đầu từ model ưu tiên 1 của nhánh Gemini.
 # Secrets hiện có không cần nhập lại khóa, kể cả khi còn lưu Gemini 3.8 Flash.
 MODEL_MIGRATIONS = {
     "gemini-2.5-flash": DEFAULT_MODEL,
     "gemini-3.8-flash": DEFAULT_MODEL,
 }
+
+
+def resolve_qwen_model_name(value: str) -> str:
+    name = value.strip()
+    return name or DEFAULT_QWEN_MODEL
 
 
 def resolve_model_name(value: str) -> str:
@@ -33,6 +44,12 @@ def resolve_model_name(value: str) -> str:
 class ServerSettings:
     api_key: str = field(default="", repr=False)
     model: str = DEFAULT_MODEL
+    groq_api_key: str = field(default="", repr=False)
+    groq_model: str = DEFAULT_QWEN_MODEL
+
+    @property
+    def has_api_key(self) -> bool:
+        return bool(self.groq_api_key.strip() or self.api_key.strip())
 
 
 def load_server_settings(env_file: Path, cloud_secrets: Mapping[str, Any] | None = None) -> ServerSettings:
@@ -70,4 +87,6 @@ def load_server_settings(env_file: Path, cloud_secrets: Mapping[str, Any] | None
     return ServerSettings(
         api_key=setting("GEMINI_API_KEY", "GOOGLE_API_KEY"),
         model=resolve_model_name(setting("GEMINI_MODEL")),
+        groq_api_key=setting("GROQ_API_KEY"),
+        groq_model=resolve_qwen_model_name(setting("GROQ_MODEL")),
     )

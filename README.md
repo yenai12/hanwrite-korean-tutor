@@ -4,7 +4,7 @@
 
 ## Cài đặt và chạy
 
-Cần **Python 3.11 trở lên** và Gemini API Key từ [Google AI Studio](https://aistudio.google.com/apikey).
+Cần **Python 3.11 trở lên** và khóa API từ [Groq Console](https://console.groq.com/keys) (`GROQ_API_KEY`, gói miễn phí cho dòng Qwen) và/hoặc [Google AI Studio](https://aistudio.google.com/apikey) (`GEMINI_API_KEY` để dự phòng).
 
 ```powershell
 cd D:\tienghan
@@ -13,12 +13,14 @@ python -m venv .venv
 Copy-Item .env.example .env
 ```
 
-Chủ ứng dụng mở `.env`, điền `GEMINI_API_KEY` **một lần trên máy chủ**. Ứng dụng chỉ dùng khóa này, không có ô nhập/xem khóa cho học sinh. Thứ tự đọc cấu hình: `.env`, biến môi trường `GEMINI_API_KEY`/`GOOGLE_API_KEY`, rồi Streamlit Secrets. Khóa không được lưu trong `session_state`, hội thoại hoặc phiếu Word, không đưa xuống giao diện và không commit lên GitHub.
+Chủ ứng dụng mở `.env`, điền `GROQ_API_KEY` (và tùy chọn `GEMINI_API_KEY` làm dự phòng) **một lần trên máy chủ**. Ứng dụng chỉ dùng khóa máy chủ, không có ô nhập/xem khóa cho học sinh. Thứ tự đọc cấu hình: `.env`, biến môi trường (`GROQ_API_KEY`, `GEMINI_API_KEY`/`GOOGLE_API_KEY`), rồi Streamlit Secrets. Khóa không được lưu trong `session_state`, hội thoại hoặc phiếu Word, không đưa xuống giao diện và không commit lên GitHub.
 
 Khi dùng Streamlit Cloud, lưu khóa một lần trong **App settings → Secrets**, ví dụ:
 
 ```toml
-GEMINI_API_KEY = "DAN_KHOA_RIENG_CUA_BAN_VAO_DAY"
+GROQ_API_KEY = "DAN_KHOA_GROQ_CUA_BAN_VAO_DAY"
+GROQ_MODEL = "qwen/qwen3.8-27b"
+GEMINI_API_KEY = "DAN_KHOA_GEMINI_DU_PHONG_NEU_CO"
 GEMINI_MODEL = "gemini-3.5-flash-lite"
 ```
 
@@ -38,7 +40,7 @@ Mở địa chỉ Streamlit in ra, mặc định [localhost:8501](http://localho
 
 Trên macOS/Linux: tạo môi trường bằng `python3 -m venv .venv`, sau đó dùng `.venv/bin/python -m pip install --upgrade -r requirements.txt` và `.venv/bin/python -m streamlit run app.py`.
 
-Đổi mô hình chính bằng `GEMINI_MODEL` trong `.env` hoặc Streamlit Secrets; mặc định là **`gemini-3.5-flash-lite`** (Ưu tiên 1). Khi gặp lỗi `503` hoặc `429`, ứng dụng lập tức đẩy yêu cầu sang chuỗi dự phòng: **Ưu tiên 1 `gemini-3.5-flash-lite` → Ưu tiên 2 `gemini-3.8-flash` → Ưu tiên 3 `gemini-4-hydrogen`**. Các cấu hình cũ `gemini-2.5-flash` và `gemini-3.8-flash` (kể cả tiền tố `models/`) tự chuyển sang `gemini-3.5-flash-lite` làm điểm bắt đầu ưu tiên 1, không thay đổi hoặc yêu cầu nhập lại khóa. Mô hình tự chọn khác vẫn được giữ nếu còn dùng được và phải hỗ trợ Structured Output. SDK sử dụng `from google import genai`, không sử dụng thư viện cũ `google-generativeai`. Phiên bản đã kiểm thử: `google-genai 3.7.0`, `streamlit 1.68.0`.
+Khi có `GROQ_API_KEY`, ứng dụng ưu tiên gọi dòng **Qwen miễn phí trên Groq** theo thứ tự **`qwen/qwen3.8-27b` → `qwen/qwen3-32b`** (hỗ trợ JSON Schema `strict: true` / `json_object` qua `httpx`). Nếu gặp lỗi `503`, `429` (hoặc `404`), yêu cầu được đẩy ngay sang model Qwen kế tiếp và sau đó dự phòng sang chuỗi Gemini (**`gemini-3.5-flash-lite` → `gemini-3.8-flash` → `gemini-4-hydrogen`**) nếu có `GEMINI_API_KEY`. Nếu chỉ cấu hình `GEMINI_API_KEY`, ứng dụng dùng trực tiếp chuỗi Gemini này. Các cấu hình cũ `gemini-2.5-flash` và `gemini-3.8-flash` (kể cả tiền tố `models/`) vẫn tự chuyển sang `gemini-3.5-flash-lite` cho nhánh Gemini. SDK Gemini sử dụng `from google import genai` (`google-genai 3.7.0`, `streamlit 1.68.0`).
 
 Tham khảo: [Google: Gemini 3.5 Flash-Lite](https://aistudio.google.com/docs/models/gemini-3.5-flash-lite). Yêu cầu API giữ tham số lấy mẫu mặc định, không gửi `temperature`, `top_p`, `top_k` tùy chỉnh; quy tắc sư phạm và JSON Schema vẫn được giữ.
 
@@ -104,7 +106,7 @@ Nếu đã gửi được tin nhắn nhưng gặp lỗi, xem mã hỗ trợ tron
 | G503 | Dịch vụ AI tạm quá tải hoặc gián đoạn | Ứng dụng đã đẩy ngay sang các mô hình dự phòng; chờ một lúc rồi gửi lại bài, không cần thay khóa chỉ vì mã này |
 | R001 | Dữ liệu nhận xét chưa xử lý được trong ứng dụng | Bản nháp giữ nguyên, nội dung chưa gửi được giữ để sao chép thử lại; chỉ báo mã hỗ trợ |
 
-Khi một mô hình trả về lỗi `503` hoặc `429`, ứng dụng lập tức đẩy yêu cầu sang mô hình ưu tiên kế tiếp trong chuỗi **`gemini-3.5-flash-lite` → `gemini-3.8-flash` → `gemini-4-hydrogen`** mà không chờ chậm, giữ nguyên bài viết và JSON Schema. Với lỗi máy chủ tạm thời `500`, `502`, `504`, ứng dụng tự thử lại tối đa hai lần (ba lần gửi), chờ khoảng 1 rồi 2 giây kèm độ lệch ngẫu nhiên nhỏ trên cùng mô hình. Không cập nhật phiên học cho đến khi nhận phản hồi hợp lệ; không thử lại hoặc đổi mô hình khi gặp `400`, `401`, `403`. Nếu tất cả đều lỗi, bản nháp và nội dung chưa gửi được giữ để sao chép gửi lại.
+Khi một mô hình trả về lỗi `503` hoặc `429`, ứng dụng lập tức đẩy yêu cầu sang mô hình ưu tiên kế tiếp trong chuỗi (**Qwen trên Groq: `qwen/qwen3.8-27b` → `qwen/qwen3-32b`**, sau đó nếu có `GEMINI_API_KEY` sẽ chuyển tiếp sang **`gemini-3.5-flash-lite` → `gemini-3.8-flash` → `gemini-4-hydrogen`**) mà không chờ chậm, giữ nguyên bài viết và JSON Schema. Với lỗi máy chủ tạm thời `500`, `502`, `504`, ứng dụng tự thử lại tối đa hai lần (ba lần gửi), chờ khoảng 1 rồi 2 giây kèm độ lệch ngẫu nhiên nhỏ trên cùng mô hình. Không cập nhật phiên học cho đến khi nhận phản hồi hợp lệ; không thử lại hoặc đổi mô hình khi gặp `400`, `401`, `403`. Nếu tất cả đều lỗi, bản nháp và nội dung chưa gửi được giữ để sao chép gửi lại.
 
 Log máy chủ chỉ ghi mã HTTP, số lần thử lại hoặc tên mô hình công khai khi chuyển dự phòng (hoặc thông báo cố định `R001`), không ghi khóa, URL yêu cầu, bài viết hoặc exception thô. Retry mặc định của SDK được tắt để tránh log thông báo lỗi thô; ứng dụng quản lý retry và chuyển mô hình có kiểm soát. Khi cần hỗ trợ, chỉ chia sẻ mã lỗi; không gửi khóa hoặc ảnh chụp nội dung Secrets.
 

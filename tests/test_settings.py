@@ -3,12 +3,24 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from settings import DEFAULT_MODEL, MODEL_PRIORITY_CHAIN, ServerSettings, load_server_settings, resolve_model_name
+from settings import (
+    DEFAULT_MODEL,
+    DEFAULT_QWEN_MODEL,
+    MODEL_PRIORITY_CHAIN,
+    QWEN_PRIORITY_CHAIN,
+    ServerSettings,
+    load_server_settings,
+    resolve_model_name,
+    resolve_qwen_model_name,
+)
 
 
 class ServerSettingsTests(unittest.TestCase):
     def setUp(self):
-        environment = patch.dict("os.environ", {"GEMINI_API_KEY": "", "GOOGLE_API_KEY": "", "GEMINI_MODEL": ""})
+        environment = patch.dict(
+            "os.environ",
+            {"GEMINI_API_KEY": "", "GOOGLE_API_KEY": "", "GEMINI_MODEL": "", "GROQ_API_KEY": "", "GROQ_MODEL": ""},
+        )
         environment.start()
         self.addCleanup(environment.stop)
         self.env_file = Path("unused-test.env")
@@ -105,6 +117,23 @@ class ServerSettingsTests(unittest.TestCase):
             MODEL_PRIORITY_CHAIN,
             ("gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-4-hydrogen"),
         )
+        self.assertEqual(
+            QWEN_PRIORITY_CHAIN,
+            ("qwen/qwen3.8-27b", "qwen/qwen3-32b"),
+        )
+        self.assertEqual(resolve_qwen_model_name("  "), DEFAULT_QWEN_MODEL)
+        self.assertEqual(resolve_qwen_model_name(" qwen/qwen3-32b "), "qwen/qwen3-32b")
+
+    def test_groq_qwen_settings_respect_priority_and_never_leak_key(self):
+        with patch("settings.dotenv_values", return_value={"GROQ_API_KEY": " groq-local ", "GROQ_MODEL": "qwen/qwen3-32b"}), \
+             patch.dict("os.environ", {"GROQ_API_KEY": "groq-env"}):
+            settings = load_server_settings(self.env_file, {"GROQ_API_KEY": "groq-cloud"})
+        self.assertEqual(settings.groq_api_key, "groq-local")
+        self.assertEqual(settings.groq_model, "qwen/qwen3-32b")
+        self.assertTrue(settings.has_api_key)
+        self.assertNotIn("groq-local", repr(settings))
+        self.assertNotIn("groq-local", str(settings))
+        self.assertFalse(ServerSettings().has_api_key)
 
 
 if __name__ == "__main__":

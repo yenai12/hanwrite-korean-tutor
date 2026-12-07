@@ -1,5 +1,7 @@
-"""Google GenAI SDK mới (google-genai), structured output với Pydantic."""
+"""Dịch vụ AI: ưu tiên Qwen miễn phí trên Groq, dự phòng sang Gemini khi 503/429."""
 
+from copy import deepcopy
+import json
 import logging
 import re
 from itertools import islice
@@ -14,69 +16,159 @@ from pydantic import ValidationError
 from models import TutorResponse
 from level_review import known_level_concerns
 from prompts import SYSTEM_PROMPT, build_context
-from settings import DEFAULT_MODEL, MODEL_PRIORITY_CHAIN, resolve_model_name
+from settings import (
+    DEFAULT_MODEL,
+    DEFAULT_QWEN_MODEL,
+    MODEL_PRIORITY_CHAIN,
+    QWEN_PRIORITY_CHAIN,
+    resolve_model_name,
+    resolve_qwen_model_name,
+)
 from workflow import LearningSession, ResponseContractError, validate_response
 
 LOGGER = logging.getLogger(__name__)
+GROQ_CHAT_URL = "https://api.groq.com/openai/v1/chat/completions"
 TRANSIENT_RETRY_CODES = frozenset({500, 502, 504})
 FAILOVER_STATUS_CODES = frozenset({503, 429})
 RETRY_DELAYS = (1.0, 2.0)  # Hai lần thử lại cho lỗi 500/502/504 trên cùng mô hình.
+_UNSUPPORTED_STRICT_KEYS = ("default", "multipleOf", "minimum", "maximum", "minLength", "maxLength", "title")
 
 
 class TutorServiceError(Exception):
     """Thông báo có thể hiển thị, không chứa khóa hay nội dung lỗi HTTP thô."""
 
 
-def _generate_with_retry(client, *, model: str, contents: str, config):
+class _ProviderHTTPError(Exception):
+    """Lỗi HTTP nội bộ chuẩn hóa theo mã trạng thái, không lưu nội dung nhạy cảm."""
+
+    def __init__(self, code: int):
+        super().__init__(f"HTTP {code}")
+        self.code = code
+
+
+def _clean_json_text(raw: str) -> str:
+    cleaned = re.sub(r"<think>.*?</think>", "", raw, flags=re.S).strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", cleaned, flags=re.I).strip()
+    return cleaned
+
+
+def _normalize_strict_node(node):
+    if isinstance(node, list):
+        return [_normalize_strict_node(item) for item in node]
+    if not isinstance(node, dict):
+        return node
+    if "$ref" in node:
+        return {"$ref": node["$ref"]}
+    cleaned = {
+        key: _normalize_strict_node(value)
+        for key, value in node.items()
+        if key not in _UNSUPPORTED_STRICT_KEYS
+    }
+    if cleaned.get("type") == "object" or isinstance(cleaned.get("properties"), dict):
+        props = cleaned.get("properties") if isinstance(cleaned.get("properties"), dict) else {}
+        cleaned["additionalProperties"] = False
+        cleaned["required"] = list(props.keys())
+    return cleaned
+
+
+def _openai_strict_schema(schema: dict) -> dict:
+    """Chuẩn hóa JSON Schema của Pydantic theo quy tắc strict mode của Groq/OpenAI."""
+    return _normalize_strict_node(deepcopy(schema))
+
+
+def _is_schema_rejection(response: httpx.Response) -> bool:
+    if response.status_code != 400:
+        return False
+    try:
+        payload = response.json()
+        message = str(payload.get("error", {}).get("message", "")).lower()
+    except Exception:
+        return False
+    return any(token in message for token in ("json_schema", "response_format", "strict"))
+
+
+def _call_groq_model(http_client: httpx.Client, api_key: str, model_name: str, contents: str) -> str:
+    headers = {
+        "Authorization": f"Bearer {api_key.strip()}",
+        "Content-Type": "application/json",
+    }
+    raw_schema = TutorResponse.model_json_schema()
+    strict_payload = {
+        "model": model_name,
+        "messages": [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": contents},
+        ],
+        "max_completion_tokens": 8192,
+        "response_format": {
+            "type": "json_schema",
+            "json_schema": {
+                "name": "tutor_response",
+                "strict": True,
+                "schema": _openai_strict_schema(raw_schema),
+            },
+        },
+    }
+    response = http_client.post(GROQ_CHAT_URL, headers=headers, json=strict_payload)
+    if _is_schema_rejection(response):
+        fallback_payload = {
+            "model": model_name,
+            "messages": [
+                {
+                    "role": "system",
+                    "content": SYSTEM_PROMPT + "\n\nJSON_SCHEMA:\n" + json.dumps(raw_schema, ensure_ascii=False),
+                },
+                {"role": "user", "content": contents},
+            ],
+            "max_completion_tokens": 8192,
+            "response_format": {"type": "json_object"},
+        }
+        response = http_client.post(GROQ_CHAT_URL, headers=headers, json=fallback_payload)
+    if response.status_code != 200:
+        raise _ProviderHTTPError(response.status_code)
+    data = response.json()
+    choices = data.get("choices") or []
+    message = choices[0].get("message", {}) if choices else {}
+    return _clean_json_text(message.get("content") or "")
+
+
+def _call_with_retry(fn):
     """Thử lại lỗi 500/502/504 tạm thời; 503 và 429 đẩy sang mô hình kế tiếp ngay."""
     for attempt in range(len(RETRY_DELAYS) + 1):
         try:
-            return client.models.generate_content(model=model, contents=contents, config=config)
-        except errors.APIError as error:
-            if error.code not in TRANSIENT_RETRY_CODES or attempt == len(RETRY_DELAYS):
+            return fn()
+        except (_ProviderHTTPError, errors.APIError) as error:
+            code = error.code if isinstance(error.code, int) and not isinstance(error.code, bool) else 0
+            if code not in TRANSIENT_RETRY_CODES or attempt == len(RETRY_DELAYS):
                 raise
             # Không log exception: thông báo thô có thể chứa khóa hoặc bài viết.
-            LOGGER.warning("Gemini retrying temporary failure (HTTP %s, next attempt %s/3)",
-                           error.code, attempt + 2)
+            LOGGER.warning("AI retrying temporary failure (HTTP %s, next attempt %s/3)",
+                           code, attempt + 2)
             sleep(RETRY_DELAYS[attempt] + uniform(0.0, 0.5))
 
 
-def _candidate_models(selected_model: str) -> list[str]:
-    """Chuỗi mô hình dự phòng theo đúng thứ tự ưu tiên 1 -> 2 -> 3."""
-    return [selected_model, *(model for model in MODEL_PRIORITY_CHAIN if model != selected_model)]
-
-
-def _generate_with_failover(client, *, selected_model: str, contents: str, config):
-    """Đẩy ngay yêu cầu sang model ưu tiên kế tiếp khi gặp 503 hoặc 429."""
-    candidates = _candidate_models(selected_model)
-    last_failover_error = None
-    for index, model_name in enumerate(candidates):
-        try:
-            return _generate_with_retry(client, model=model_name, contents=contents, config=config)
-        except errors.APIError as error:
-            code = error.code if isinstance(error.code, int) and not isinstance(error.code, bool) else 0
-            if index == 0 and code == 404:
-                fallback = _available_fallback(client, selected_model)
-                if fallback is None:
-                    raise
-                # Chỉ có mô hình mặc định đã được xác nhận, không lấy chuỗi lỗi/khóa để log.
-                LOGGER.warning("Gemini selected an available fallback model: %s", fallback)
-                return _generate_with_retry(client, model=fallback, contents=contents, config=config)
-            if code in FAILOVER_STATUS_CODES or (index > 0 and code == 404):
-                if code in FAILOVER_STATUS_CODES:
-                    last_failover_error = error
-                if index + 1 < len(candidates):
-                    next_model = candidates[index + 1]
-                    LOGGER.warning(
-                        "Gemini failing over from model #%s after HTTP %s to %s",
-                        index + 1,
-                        code,
-                        next_model,
-                    )
-                    continue
-                if last_failover_error is not None:
-                    raise last_failover_error
-            raise
+def _build_candidates(
+    *,
+    gemini_key: str,
+    gemini_model: str,
+    groq_key: str,
+    groq_model: str,
+) -> list[tuple[str, str]]:
+    candidates: list[tuple[str, str]] = []
+    if groq_key:
+        primary_qwen = resolve_qwen_model_name(groq_model)
+        candidates.append(("groq", primary_qwen))
+        for candidate in QWEN_PRIORITY_CHAIN:
+            if candidate != primary_qwen:
+                candidates.append(("groq", candidate))
+    if gemini_key:
+        primary_gemini = resolve_model_name(gemini_model)
+        candidates.append(("gemini", primary_gemini))
+        for candidate in MODEL_PRIORITY_CHAIN:
+            if candidate != primary_gemini:
+                candidates.append(("gemini", candidate))
+    return candidates
 
 
 def _available_fallback(client, failed_model: str) -> str | None:
@@ -89,6 +181,84 @@ def _available_fallback(client, failed_model: str) -> str | None:
         if name == DEFAULT_MODEL and "generateContent" in (model.supported_actions or []):
             return DEFAULT_MODEL
     return None
+
+
+def _execute_candidates(
+    http_client: httpx.Client,
+    *,
+    candidates: list[tuple[str, str]],
+    contents: str,
+    gemini_key: str,
+    groq_key: str,
+) -> str:
+    """Chạy lần lượt các model ưu tiên; đẩy ngay sang model kế tiếp khi gặp 503/429."""
+    gemini_config = types.GenerateContentConfig(
+        system_instruction=SYSTEM_PROMPT,
+        # Gemini mới không dùng temperature/top_p/top_k tùy chỉnh.
+        max_output_tokens=16384,
+        response_mime_type="application/json",
+        response_json_schema=TutorResponse.model_json_schema(),
+    )
+    gemini_client = None
+    last_failover_code: int | None = None
+    try:
+        for index, (provider, model_name) in enumerate(candidates):
+            try:
+                if provider == "groq":
+                    return _call_with_retry(
+                        lambda m=model_name: _call_groq_model(http_client, groq_key, m, contents)
+                    )
+                if gemini_client is None:
+                    gemini_client = genai.Client(
+                        api_key=gemini_key,
+                        http_options=types.HttpOptions(
+                            timeout=45_000,
+                            api_version="v1beta",
+                            # Tự quản lý retry có giới hạn ở trên; SDK log lỗi thô khi retry.
+                            retry_options=types.HttpRetryOptions(attempts=1),
+                            httpx_client=http_client,
+                        ),
+                    )
+                result = _call_with_retry(
+                    lambda m=model_name: gemini_client.models.generate_content(
+                        model=m, contents=contents, config=gemini_config
+                    )
+                )
+                return result.text or ""
+            except (_ProviderHTTPError, errors.APIError) as error:
+                code = error.code if isinstance(error.code, int) and not isinstance(error.code, bool) else 0
+                if index == 0 and provider == "gemini" and code == 404:
+                    fallback = _available_fallback(gemini_client, model_name)
+                    if fallback is None:
+                        raise
+                    LOGGER.warning("Gemini selected an available fallback model: %s", fallback)
+                    result = _call_with_retry(
+                        lambda: gemini_client.models.generate_content(
+                            model=fallback, contents=contents, config=gemini_config
+                        )
+                    )
+                    return result.text or ""
+                if code in FAILOVER_STATUS_CODES or (code == 404 and (provider == "groq" or index > 0)):
+                    if code in FAILOVER_STATUS_CODES:
+                        last_failover_code = code
+                    if index + 1 < len(candidates):
+                        next_provider, next_model = candidates[index + 1]
+                        LOGGER.warning(
+                            "AI failing over from %s #%s after HTTP %s to %s (%s)",
+                            provider,
+                            index + 1,
+                            code,
+                            next_provider,
+                            next_model,
+                        )
+                        continue
+                    if last_failover_code is not None:
+                        raise _ProviderHTTPError(last_failover_code) from None
+                raise
+    finally:
+        if gemini_client is not None:
+            gemini_client.close()
+    raise _ProviderHTTPError(last_failover_code or 503)
 
 
 def _disallowed_concerns(text: str, assignment_prompt: str):
@@ -117,48 +287,52 @@ def validate_beginner_output(response: TutorResponse, assignment_prompt: str = "
             raise ResponseContractError("Mô hình đưa vào cấu trúc vượt phạm vi Sơ cấp.")
 
 
-def get_tutor_response(session: LearningSession, text: str, api_key: str, model: str) -> TutorResponse:
-    if not api_key.strip():
+def get_tutor_response(
+    session: LearningSession,
+    text: str,
+    api_key: str,
+    model: str,
+    *,
+    groq_api_key: str = "",
+    groq_model: str = DEFAULT_QWEN_MODEL,
+) -> TutorResponse:
+    clean_gemini_key = api_key.strip()
+    clean_groq_key = groq_api_key.strip()
+    if not clean_groq_key and not clean_gemini_key:
         raise TutorServiceError("Gia sư chưa sẵn sàng. Vui lòng thử lại sau.")
-    if not model.strip():
+    if not clean_groq_key and not model.strip():
         raise TutorServiceError("Gia sư chưa sẵn sàng. Vui lòng thử lại sau.")
-    selected_model = resolve_model_name(model)
-    if not selected_model:
+    candidates = _build_candidates(
+        gemini_key=clean_gemini_key,
+        gemini_model=model,
+        groq_key=clean_groq_key,
+        groq_model=groq_model,
+    )
+    if not candidates:
         raise TutorServiceError("Gia sư chưa sẵn sàng. Vui lòng thử lại sau.")
     try:
-        # Tường minh chọn HTTPX để việc bắt lỗi mạng nhất quán cả SDK 1.x–3.x.
-        # Dùng context manager để đóng kết nối sau mỗi lượt, không cache key toàn cục.
-        with httpx.Client(timeout=45) as http_client, genai.Client(
-            api_key=api_key.strip(),
-            http_options=types.HttpOptions(
-                timeout=45_000,
-                api_version="v1beta",
-                # Tự quản lý retry có giới hạn ở trên; SDK log lỗi thô khi retry.
-                retry_options=types.HttpRetryOptions(attempts=1),
-                httpx_client=http_client,
-            ),
-        ) as client:
+        # Tường minh chọn HTTPX để dùng chung pool và bắt lỗi mạng nhất quán cả Groq và Gemini.
+        with httpx.Client(timeout=45) as http_client:
             contents = build_context(session, text)
-            config = types.GenerateContentConfig(
-                system_instruction=SYSTEM_PROMPT,
-                # Gemini mới không dùng temperature/top_p/top_k tùy chỉnh.
-                max_output_tokens=16384,
-                response_mime_type="application/json",
-                response_json_schema=TutorResponse.model_json_schema(),
+            raw_text = _execute_candidates(
+                http_client,
+                candidates=candidates,
+                contents=contents,
+                gemini_key=clean_gemini_key,
+                groq_key=clean_groq_key,
             )
-            result = _generate_with_failover(client, selected_model=selected_model, contents=contents, config=config)
-        if not result.text or not result.text.strip():
-            raise TutorServiceError("Gemini chưa trả về nội dung. Hãy thử gửi lại bài sau một lúc.")
-        response = TutorResponse.model_validate_json(result.text)
+        if not raw_text or not raw_text.strip():
+            raise TutorServiceError("Dịch vụ AI chưa trả về nội dung. Hãy thử gửi lại bài sau một lúc.")
+        response = TutorResponse.model_validate_json(_clean_json_text(raw_text))
         validate_beginner_output(response, session.assignment_prompt)
         validate_response(session, text, response)
         return response
     except TutorServiceError:
         raise
-    except errors.APIError as exc:
+    except (_ProviderHTTPError, errors.APIError) as exc:
         code = exc.code if isinstance(exc.code, int) and not isinstance(exc.code, bool) else 0
         # Chỉ ghi mã HTTP, không ghi exception, URL, headers, khóa hoặc bài viết.
-        LOGGER.warning("Gemini request failed (HTTP %s)", code)
+        LOGGER.warning("AI request failed (HTTP %s)", code)
         if code == 401:
             message = "Gia sư chưa xác thực được với dịch vụ AI. Vui lòng liên hệ quản trị viên."
         elif code == 403:
@@ -173,10 +347,10 @@ def get_tutor_response(session: LearningSession, text: str, api_key: str, model:
             message = ("Dịch vụ AI đang quá tải hoặc tạm gián đoạn, chưa xử lý được lượt này. "
                        "Bản nháp được giữ nguyên; bạn hãy chờ một lúc rồi gửi lại nội dung bên dưới.")
         else:
-            message = "Dịch vụ Gemini tạm thời chưa phản hồi. Bài đã lưu vẫn còn; hãy thử lại sau."
+            message = "Dịch vụ AI tạm thời chưa phản hồi. Bài đã lưu vẫn còn; hãy thử lại sau."
         raise TutorServiceError(f"{message} Mã hỗ trợ: G{code:03d}.") from None
     except (httpx.HTTPError, TimeoutError, ConnectionError, OSError):
-        raise TutorServiceError("Không kết nối được Gemini hoặc đã quá thời gian chờ. Hãy kiểm tra mạng và thử lại.") from None
+        raise TutorServiceError("Không kết nối được dịch vụ AI hoặc đã quá thời gian chờ. Hãy kiểm tra mạng và thử lại.") from None
     except (ValidationError, ResponseContractError, ValueError, TypeError):
         raise TutorServiceError("Phản hồi AI chưa đúng cấu trúc hoặc yêu cầu bài học. Bản nháp được giữ nguyên; hãy thử gửi lại.") from None
     except Exception:

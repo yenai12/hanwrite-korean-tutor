@@ -18,7 +18,7 @@ from test_workflow import PARAGRAPH, SENTENCES, feedback
 
 class AppTests(unittest.TestCase):
     def setUp(self):
-        self.environment = patch.dict("os.environ", {"GEMINI_API_KEY": "server-only-test-secret", "GOOGLE_API_KEY": ""})
+        self.environment = patch.dict("os.environ", {"GEMINI_API_KEY": "server-only-test-secret", "GOOGLE_API_KEY": "", "GROQ_API_KEY": ""})
         self.environment.start()
         self.addCleanup(self.environment.stop)
         self.local_config = patch("settings.dotenv_values", return_value={})
@@ -365,6 +365,22 @@ class AppTests(unittest.TestCase):
         self.assertNotIn("Tổng điểm", text)
         self.assertIn('w:fill="FFE0E0"', doc.element.xml)
         self.assertIn('w:fill="D7F3E3"', doc.element.xml)
+
+    def test_groq_key_alone_unlocks_chat_and_stays_hidden_from_ui_and_state(self):
+        groq_secret = "groq-only-owner-secret"
+        with patch.dict("os.environ", {"GEMINI_API_KEY": "", "GOOGLE_API_KEY": "", "GROQ_API_KEY": groq_secret, "GROQ_MODEL": "qwen/qwen3.8-27b"}):
+            app = self.open_app()
+            app.session_state["groq_api_key"] = "visitor-groq-key"
+            app.run()
+            self.assertFalse(app.chat_input[0].disabled)
+            self.assertNotIn("groq_api_key", app.session_state)
+            visible_text = "\n".join(str(item.value) for group in (app.markdown, app.caption, app.info) for item in group)
+            self.assertNotIn(groq_secret, visible_text)
+            with patch("gemini_service.get_tutor_response", return_value=feedback()) as provider:
+                app.chat_input[0].set_value(SENTENCES[0]).run()
+        self.assertFalse(app.exception)
+        self.assertEqual(provider.call_args.kwargs["groq_api_key"], groq_secret)
+        self.assertEqual(provider.call_args.kwargs["groq_model"], "qwen/qwen3.8-27b")
 
 
 if __name__ == "__main__":

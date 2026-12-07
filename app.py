@@ -151,8 +151,8 @@ def render_chat(session, settings: ServerSettings):
         placeholder = ("Gửi bản đã ghép, viết thêm ý hoặc gõ chấm bài…" if session.stage == Stage.ASSEMBLY else
                        "Chia sẻ ý tưởng, viết một/nhiều câu hoặc gửi cả bài…")
         submitted = st.chat_input(placeholder, key=f"chat_input_{session.id}", max_chars=12000,
-                                  disabled=not bool(settings.api_key))
-    if not settings.api_key:
+                                  disabled=not settings.has_api_key)
+    if not settings.has_api_key:
         st.info("Gia sư chưa sẵn sàng. Bạn vẫn có thể xem và chọn bài học; vui lòng quay lại sau.")
     elif session.final_response and not session.final_response.task_relevance.on_topic:
         st.caption("Bài vừa gửi chưa phù hợp đề nên đã dừng chấm. Bạn có thể gửi lại bài đúng đề.")
@@ -171,7 +171,12 @@ def render_chat(session, settings: ServerSettings):
             st.rerun()
         try:
             with st.spinner("Gia sư đang đọc bài của bạn…"):
-                response = get_tutor_response(session, text, settings.api_key, settings.model)
+                provider_kwargs = (
+                    {"groq_api_key": settings.groq_api_key, "groq_model": settings.groq_model}
+                    if settings.groq_api_key
+                    else {}
+                )
+                response = get_tutor_response(session, text, settings.api_key, settings.model, **provider_kwargs)
                 updated = apply_response(session, text, response)
             st.session_state.lesson = updated
             st.session_state.pop("service_error", None)
@@ -351,6 +356,7 @@ def main():
     st.markdown(f"<style>{(BASE_DIR / 'styles.css').read_text(encoding='utf-8')}</style>", unsafe_allow_html=True)
     # Xóa dữ liệu của ô nhập khóa ở phiên bản cũ nếu người dùng còn giữ phiên mở.
     st.session_state.pop("gemini_api_key", None)
+    st.session_state.pop("groq_api_key", None)
     settings = load_server_settings(BASE_DIR / ".env", st.secrets)
     topic, level, writing_type, assignment, reset = sidebar()
     session = st.session_state.get("lesson")
