@@ -141,8 +141,10 @@ class OutlineItem(BaseModel):
 
 
 class TutorResponse(BaseModel):
-    reply_markdown: str = Field(description="Phản hồi thân thiện bằng tiếng Việt; không tự đặt câu hỏi tiếp theo.")
-    diff_html: str = Field(description="Trả chuỗi rỗng; ứng dụng tự tô xanh lá phần làm tốt, đỏ vị trí lỗi ngôn ngữ, cam phần ngoài phạm vi, vàng câu nghi vấn AI có căn cứ.")
+    reply_markdown: str = Field(
+        description="Phản hồi tiếng Việt; khi accepted=true bắt buộc có mục 'Độ mạch lạc & liên kết' chỉ rõ câu cộc lốc/lặp cấu trúc/nhảy ý/từ nối sai logic (nếu có) kèm 1–2 gợi ý ghép câu Sơ cấp; không tự đặt câu hỏi tiếp theo."
+    )
+    diff_html: str = Field(description="Trả chuỗi rỗng; ứng dụng tự tô xanh lá phần làm tốt, đỏ vị trí lỗi ngôn ngữ cụ thể, cam phần vượt Sơ cấp TOPIK 3+, vàng câu nghi vấn AI có căn cứ.")
     corrected_sentence: str = Field(description="Phần viết đã sửa: một/nhiều câu, một/nhiều đoạn; giữ ngắt đoạn. Rỗng nếu chưa có bài viết.")
     matched_grammars: list[str] = Field(description="Tên chính xác mục tiêu đã dùng ĐÚNG trong câu gốc, không tính phần AI thêm.")
     strengths: list[str] = Field(
@@ -154,7 +156,9 @@ class TutorResponse(BaseModel):
     next_stage: Literal[1, 2, 3, 4]
     # Các trường bổ sung giúp ứng dụng lưu lỗi và điểm mà không parse Markdown.
     accepted: bool = Field(description="Chỉ true nếu bài đúng loại yêu cầu, có tiếng Hàn và bám chủ đề; sai ngữ pháp vẫn nhận để sửa.")
-    errors: list[WritingError]
+    errors: list[WritingError] = Field(
+        description="CHỈ lỗi ngôn ngữ cụ thể (sai tiểu từ, chia thì/đuôi câu, bất quy tắc, chính tả, giãn chữ, sai kết hợp từ). Tuyệt đối KHÔNG đưa vượt cấp hay lỗi lủng củng/lặp câu/bố cục vào đây."
+    )
     scores: list[CriterionScore] = Field(default_factory=list, description="Trả []; ứng dụng tự tính ba điểm thành phần theo rubric 5 điểm từ assessment và errors.")
     reference_paragraph: str = Field(description="Bài tham khảo khi chấm bài, có thể nhiều đoạn, giới hạn TOPIK I; lúc khác rỗng.")
     next_question: str = Field(default="", description="Một câu hỏi gợi mở tiếng Việt, có thể kèm tiếng Hàn, dựa trên ý học sinh vừa chia sẻ.")
@@ -166,7 +170,10 @@ class TutorResponse(BaseModel):
     task_relevance: TaskRelevance | None = None
     assessment: RubricAssessment | None = Field(default=None, description="Chỉ phân tích điểm khi yêu cầu chấm và đúng đề; sai đề dừng ngay, trả null.")
     authorship_concerns: list[AuthorshipConcern] = Field(default_factory=list, description="Chỉ câu nguyên văn có căn cứ cụ thể cần xem lại; không khẳng định tác giả, không dùng để trừ điểm.")
-    level_concerns: list[LevelConcern] = Field(default_factory=list, description="Đánh giá từ vựng VÀ ngữ pháp trong bài gốc; chỉ trích phần cần xem lại, phân biệt vượt TOPIK I với chưa học ở buổi này. Không coi là lỗi hay bằng chứng AI chỉ vì khó.")
+    level_concerns: list[LevelConcern] = Field(
+        default_factory=list,
+        description="CHỈ trích phần ĐÚNG ngữ pháp nhưng dùng cấu trúc Trung–Cao cấp (TOPIK 3+) hoặc từ Hán Hàn học thuật; tuyệt đối không đánh dấu ngữ pháp/trạng từ TOPIK 1–2 (như -아서/어서, 자주...) hay câu sai ngữ pháp.",
+    )
     positive_highlights: list[StrengthHighlight] = Field(
         default_factory=list,
         description="Tối đa 1–2 cụm/câu làm tốt nổi bật để tô xanh lá; không khen câu đơn cơ bản/xã giao, trả [] nếu bài yếu hoặc lủng củng.",

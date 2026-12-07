@@ -472,28 +472,20 @@ class GeminiServiceTests(unittest.TestCase):
             self.assertNotIn("groq-secret", text)
             self.assertNotIn(SENTENCES[0], text)
 
-    def test_gemini_prompt_enforces_choppiness_and_accepts_empty_green_highlights(self):
+    def test_gemini_prompt_separates_red_orange_and_puts_coherence_in_general_review(self):
         captured = {}
-        choppy_source = "저는 학생이에요. 그래서 밥을 먹어요. 저는 학교에 가요."
+        sample_source = "좋아해서 자주 먹습니다. 날씨가 추웠습니다. 그래서 비빔밥이 맛있었습니다."
         payload = feedback(
-            "저는 학생이고 밥을 먹은 후에 학교에 가요.",
-            source=choppy_source,
+            "좋아해서 자주 먹습니다. 날씨가 추웠지만 비빔밥이 맛있었습니다.",
+            source=sample_source,
             strengths=[],
             positive_highlights=[],
-            errors=[
-                {
-                    "category": "Ngữ cảnh",
-                    "original": "그래서",
-                    "correction": "그리고",
-                    "explanation": "Hai vế không có quan hệ nguyên nhân-kết quả.",
-                },
-                {
-                    "category": "Ngữ pháp",
-                    "original": "저는 학생이에요.",
-                    "correction": "저는 학생이고 밥을 먹어요.",
-                    "explanation": "Lặp câu cộc lốc, nên ghép bằng -고.",
-                },
-            ],
+            errors=[],
+            level_concerns=[],
+            reply_markdown=(
+                "**Độ mạch lạc & liên kết**: Câu `날씨가 추웠습니다. 그래서 비빔밥이 맛있었습니다` dùng `그래서` sai logic vì thời tiết lạnh không phải nguyên nhân làm cơm ngon.\n\n"
+                "- Gợi ý ghép câu Sơ cấp: `날씨가 추웠지만 비빔밥이 맛있었습니다.` hoặc `저는 비빔밥을 좋아해서 자주 먹고 오늘도 맛있게 먹었습니다.`"
+            ),
         )
 
         def handler(request):
@@ -507,10 +499,28 @@ class GeminiServiceTests(unittest.TestCase):
         actual = self.call_with_transport(handler)
         self.assertEqual(actual.positive_highlights, [])
         self.assertEqual(actual.strengths, [])
-        self.assertEqual(len(actual.errors), 2)
+        self.assertEqual(actual.errors, [])
+        self.assertEqual(actual.level_concerns, [])
+        self.assertIn("Độ mạch lạc & liên kết", actual.reply_markdown)
         sys_text = json.dumps(captured["body"]["systemInstruction"], ensure_ascii=False)
-        for keyword in ("LỖI LỦNG CỦNG", "그래서", "그런데", "CẤM KHEN XÃ GIAO", "TỐI ĐA 1–2 mục"):
+        for keyword in (
+            "TÁCH BIỆT TUYỆT ĐỐI MÀU ĐỎ VÀ MÀU CAM",
+            "TÁCH RÕ PHẠM VI BÔI MÀU TRÊN VĂN BẢN VÀ PHẦN NHẬN XÉT CHUNG",
+            "Độ mạch lạc & liên kết",
+            "좋아해서 자주 먹습니다",
+            "날씨가 추웠습니다. 그래서 비빔밥이 맛있었습니다",
+            "-(으)ㄹ 만하다",
+            "-느라고",
+            "-(으)ㄹ까 하다",
+            "-는 바람에",
+            "-는 편이다",
+            "-(으)ㄴ/는다고 할 수 있다",
+            "CẤM KHEN XÃ GIAO",
+            "TỐI ĐA 1–2 mục",
+        ):
             self.assertIn(keyword, sys_text)
+        user_text = json.dumps(captured["body"]["contents"], ensure_ascii=False)
+        self.assertIn("자주, 항상, 보통, 가끔, 아주, 정말, 조금", user_text)
 
 
 if __name__ == "__main__":

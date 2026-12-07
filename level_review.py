@@ -16,6 +16,7 @@ VOCAB_RULES = (
     ("탄수화물", "고급", "Giải thích bằng từ quen thuộc, hoặc giữ thuật ngữ nếu đề yêu cầu rồi trao đổi với giáo viên"),
 )
 _NIEUN_SYLLABLES = "".join(chr(0xAC00 + i * 28 + 4) for i in range(19 * 21))
+_RIEUL_SYLLABLES = "".join(chr(0xAC00 + i * 28 + 8) for i in range(19 * 21))
 
 GRAMMAR_RULES = (
     ("-더라도", r"더라도", "Dùng hai câu ngắn và từ nối phù hợp; giữ ý nhượng bộ."),
@@ -27,6 +28,10 @@ GRAMMAR_RULES = (
     ("-고자", r"고자(?=[\s,.!?]|$)", "Diễn đạt ý muốn bằng -고 싶다 nếu phù hợp ngữ cảnh."),
     ("-는 셈이다", rf"(?:(?:는|은|ㄴ)\s*|[{_NIEUN_SYLLABLES}]\s+)셈(?:이[가-힣]*|입니다|이다)?", "Giải thích trực tiếp ý kết luận bằng những câu ngắn."),
     ("-(으)므로", r"(?:으|[가-힣])므로(?=[\s,.!?]|$)", "Có thể dùng hai câu nêu nguyên nhân và kết quả, nối bằng 그래서."),
+    ("-느라고", r"(?<=[가-힣])느라고(?=[.!?,~\s]|$)", "Nêu lý do bằng -(으)니까 hoặc -아서/어서 với hai câu Sơ cấp rõ ý."),
+    ("-(으)ㄹ 만하다", rf"(?:을|[{_RIEUL_SYLLABLES}])\s+만(?:하[가-힣]*|해[가-힣]*|했[가-힣]*|합[가-힣]*|한(?=\s|[.!?,~]|$))", "Diễn đạt bằng -아/어 보세요 hoặc -고 싶어요 theo ngữ cảnh Sơ cấp."),
+    ("-(으)ㄹ까 하다", rf"(?:을까|[{_RIEUL_SYLLABLES}]까)\s*(?:하다|합니다|해요|해(?=[.!?,~\s]|$)|했[가-힣]*|하는|한다)", "Diễn đạt dự định bằng -(으)려고 해요 hoặc -(으)ㄹ 거예요."),
+    ("-(으)ㄴ/는다고 할 수 있다", r"(?:는|ㄴ|다|라)고\s*할\s*수\s*(?:있|없)[가-힣]*", "Nêu nhận xét trực tiếp bằng câu Sơ cấp -아요/어요 hoặc -습니다."),
 )
 
 

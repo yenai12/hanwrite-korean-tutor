@@ -384,7 +384,7 @@ class AppTests(unittest.TestCase):
 
     def test_choppy_essay_with_zero_green_highlights_renders_red_only_and_exports_cleanly(self):
         app = self.open_app()
-        source = "저는 민수예요. 그래서 밥을 먹어요. 저는 학교에 가요."
+        source = "저는 민수이에요. 그래서 밥 먹어요. 저는 학교에 가요."
         response = feedback(
             "저는 민수예요. 밥을 먹고 학교에 가요.",
             source=source,
@@ -392,22 +392,28 @@ class AppTests(unittest.TestCase):
             positive_highlights=[],
             errors=[
                 WritingError(
-                    category="Ngữ cảnh", original="그래서", correction="그리고",
-                    explanation="Không phải quan hệ nhân quả; không dùng 그래서.",
+                    category="Ngữ pháp", original="민수이에요", correction="민수예요",
+                    explanation="Danh từ kết thúc bằng nguyên âm dùng 예요.",
                 ),
                 WritingError(
-                    category="Ngữ pháp", original="저는 학교에 가요.", correction="밥을 먹고 학교에 가요.",
-                    explanation="Câu cộc lốc lặp cấu trúc 저는 ..., nên ghép bằng -고.",
+                    category="Tiểu từ", original="밥 먹어요", correction="밥을 먹어요",
+                    explanation="Thiếu tiểu từ tân ngữ 을 sau 밥.",
                 ),
             ],
+            reply_markdown=(
+                "Cần sửa tiểu từ và đuôi 예요.\n\n"
+                "**Độ mạch lạc & liên kết**: Bài còn dùng `그래서` chưa hợp lý và lặp câu ngắn `저는 ...`; "
+                "có thể ghép thành `밥을 먹고 학교에 가요.`"
+            ),
         )
         with patch("gemini_service.get_tutor_response", return_value=response):
             app.chat_input[0].set_value(source).run()
         self.assertFalse(app.exception)
         html = "\n".join(item.value for item in app.markdown)
-        self.assertIn('<mark class="language-error">그래서</mark>', html)
-        self.assertIn('<mark class="language-error">저는 학교에 가요.</mark>', html)
+        self.assertIn('<mark class="language-error">민수이에요</mark>', html)
+        self.assertIn('<mark class="language-error">밥 먹어요</mark>', html)
         self.assertNotIn('<mark class="good-part">', html)
+        self.assertIn("Độ mạch lạc & liên kết", html)
         doc = Document(BytesIO(export_session(app.session_state.lesson)))
         self.assertIn('w:fill="FFE0E0"', doc.element.xml)
         self.assertNotIn('w:fill="D7F3E3"', doc.element.xml)

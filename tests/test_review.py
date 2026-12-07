@@ -226,11 +226,24 @@ class ReviewTests(unittest.TestCase):
         self.assertIn("먹다", updated_grammar[0].simpler_alternative)
 
         self.assertEqual(review_levels("시원하게 부는 바람에 기분이 좋아요.", []), [])
+        for beginner_text in (
+            "좋아해서 자주 먹습니다.",
+            "주말에 영화를 보고 친구를 만날 겁니다.",
+            "같이 갈까요? 학교에 가요.",
+            "우리는 같은 편이에요.",
+            "이제 그만해요.",
+        ):
+            with self.subTest(beginner_text=beginner_text):
+                self.assertEqual(review_levels(beginner_text, []), [])
         for text, expected_label in (
             ("그러므로 학교에 가요.", "-(으)므로"),
             ("열심히 공부하므로 잘해요.", "-(으)므로"),
             ("매일 연습한 셈이다.", "-는 셈이다"),
             ("한국어를 배우고자, 매일 공부해요.", "-고자"),
+            ("한국어 숙제를 하느라고 늦게 잤어요.", "-느라고"),
+            ("이 책은 초보자도 읽을 만합니다.", "-(으)ㄹ 만하다"),
+            ("이번 주말에 부산에 갈까 해요.", "-(으)ㄹ까 하다"),
+            ("매일 복습하는 것은 좋은 습관이라고 할 수 있습니다.", "-(으)ㄴ/는다고 할 수 있다"),
         ):
             with self.subTest(text=text):
                 labels = [item.label for item in review_levels(text, [])]
