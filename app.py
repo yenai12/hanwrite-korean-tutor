@@ -306,7 +306,7 @@ def render_notebook(session):
         for strength in session.strengths:
             st.markdown(f"- {' '.join(strength.splitlines())}")
     else:
-        st.caption("Sau câu đầu tiên, những điều bạn làm tốt sẽ được ghi lại ở đây.")
+        st.caption("Những điểm sáng thật sự nổi bật trong bài sẽ được ghi lại ở đây.")
     st.divider()
     st.markdown("#### Mở rộng từ vựng")
     if session.vocabulary:

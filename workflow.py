@@ -348,8 +348,6 @@ def validate_response(session: LearningSession, text: str, response: TutorRespon
     source = submission_text(session, text)
     if not contains_hangul(source) or not contains_hangul(response.corrected_sentence):
         raise ResponseContractError("Bài được nhận nhưng chưa có phần viết tiếng Hàn.")
-    if not any(item.strip() for item in response.strengths):
-        raise ResponseContractError("Thiếu nhận xét ưu điểm của bài viết.")
     if not response.vocab_expansion and not response.synonyms_antonyms:
         raise ResponseContractError("Thiếu kiến thức mở rộng cho bài viết.")
     intent, _ = split_submission(text)
@@ -382,6 +380,9 @@ def _ground_errors(source: str, errors: list[WritingError]) -> list[WritingError
     return grounded
 
 
+MAX_POSITIVE_HIGHLIGHTS = 2
+
+
 def _ground_positive_highlights(
     source: str,
     highlights: list[StrengthHighlight],
@@ -398,6 +399,8 @@ def _ground_positive_highlights(
     }
     grounded, seen_spans = [], set()
     for item in highlights:
+        if len(grounded) >= MAX_POSITIVE_HIGHLIGHTS:
+            break
         if not item.reason.strip():
             continue
         resolved = resolve_evidence_span(source, item.quote, item.occurrence)
@@ -490,8 +493,11 @@ def apply_response(session: LearningSession, text: str, response: TutorResponse)
             updated.final_original, updated.final_response = "", None
             updated.stage = Stage.ASSEMBLY if intent == "compose" or (session.stage == Stage.ASSEMBLY and action == "replace_all") else Stage.SENTENCES
         for strength in response.strengths:
+            cleaned_strength = strength.strip()
+            if not cleaned_strength:
+                continue
             quote = source if len(source) <= 240 else source[:237] + "…"
-            entry = f'“{quote}” — {strength}'
+            entry = f'“{quote}” — {cleaned_strength}'
             if entry not in updated.strengths:
                 updated.strengths.append(entry)
     if is_final_request(text) and response.task_relevance is not None and not response.task_relevance.on_topic:

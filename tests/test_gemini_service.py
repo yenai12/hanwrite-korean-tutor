@@ -472,6 +472,46 @@ class GeminiServiceTests(unittest.TestCase):
             self.assertNotIn("groq-secret", text)
             self.assertNotIn(SENTENCES[0], text)
 
+    def test_gemini_prompt_enforces_choppiness_and_accepts_empty_green_highlights(self):
+        captured = {}
+        choppy_source = "저는 학생이에요. 그래서 밥을 먹어요. 저는 학교에 가요."
+        payload = feedback(
+            "저는 학생이고 밥을 먹은 후에 학교에 가요.",
+            source=choppy_source,
+            strengths=[],
+            positive_highlights=[],
+            errors=[
+                {
+                    "category": "Ngữ cảnh",
+                    "original": "그래서",
+                    "correction": "그리고",
+                    "explanation": "Hai vế không có quan hệ nguyên nhân-kết quả.",
+                },
+                {
+                    "category": "Ngữ pháp",
+                    "original": "저는 학생이에요.",
+                    "correction": "저는 학생이고 밥을 먹어요.",
+                    "explanation": "Lặp câu cộc lốc, nên ghép bằng -고.",
+                },
+            ],
+        )
+
+        def handler(request):
+            captured["body"] = json.loads(request.content)
+            return httpx.Response(200, json={"candidates": [{
+                "content": {"role": "model", "parts": [{"text": payload.model_dump_json()}]},
+                "finishReason": "STOP",
+            }]})
+
+        self.session = LearningSession.new("introduction", LEVELS[0])
+        actual = self.call_with_transport(handler)
+        self.assertEqual(actual.positive_highlights, [])
+        self.assertEqual(actual.strengths, [])
+        self.assertEqual(len(actual.errors), 2)
+        sys_text = json.dumps(captured["body"]["systemInstruction"], ensure_ascii=False)
+        for keyword in ("LỖI LỦNG CỦNG", "그래서", "그런데", "CẤM KHEN XÃ GIAO", "TỐI ĐA 1–2 mục"):
+            self.assertIn(keyword, sys_text)
+
 
 if __name__ == "__main__":
     unittest.main()

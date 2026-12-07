@@ -349,6 +349,36 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual([(item.quote, item.occurrence) for item in review.authorship_concerns],
                          [(ai_sentence, 1), (ai_sentence, 2)])
 
+    def test_weak_or_choppy_essay_allows_empty_strengths_and_caps_green_highlights_at_two(self):
+        choppy = "저는 학생이에요. 그래서 김치를 먹어요. 저는 학교에 가요."
+        errors = [
+            WritingError(category="Ngữ cảnh", original="그래서", correction="그리고", explanation="Không có quan hệ nhân quả."),
+            WritingError(category="Ngữ pháp", original="저는 학생이에요.", correction="저는 학생이라서 학교에 가요.", explanation="Nối câu Sơ cấp."),
+        ]
+        weak = apply_response(
+            LearningSession.new("introduction", LEVELS[0]),
+            choppy,
+            feedback("저는 학생이고 학교에 가요. 그리고 김치를 먹어요.", errors=errors, strengths=[], positive_highlights=[]),
+        )
+        self.assertEqual(weak.last_review.positive_highlights, [])
+        self.assertEqual(weak.strengths, [])
+        self.assertEqual(len(weak.last_review.errors), 2)
+
+        rich = "저는 학생이고 매일 한국어를 열심히 공부해요. 주말에는 친구와 공원에서 같이 운동해요."
+        three_positives = [
+            StrengthHighlight(quote="저는 학생이고", reason="Nối ý bằng -고."),
+            StrengthHighlight(quote="매일 한국어를 열심히 공부해요.", reason="Đủ thành phần rõ ràng."),
+            StrengthHighlight(quote="주말에는 친구와 공원에서 같이 운동해요.", reason="Dùng tốt từ nối thời gian và địa điểm."),
+        ]
+        capped = apply_response(
+            LearningSession.new("introduction", LEVELS[0]),
+            rich,
+            feedback(rich, strengths=["Nối câu tự nhiên với -고."], positive_highlights=three_positives),
+        )
+        self.assertEqual(len(capped.last_review.positive_highlights), 2)
+        self.assertEqual([item.quote for item in capped.last_review.positive_highlights],
+                         ["저는 학생이고", "매일 한국어를 열심히 공부해요."])
+
 
 class RenderingTests(unittest.TestCase):
     def test_diff_escapes_html_and_represents_particle_and_spacing_changes(self):

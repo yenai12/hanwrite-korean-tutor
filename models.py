@@ -145,7 +145,10 @@ class TutorResponse(BaseModel):
     diff_html: str = Field(description="Trả chuỗi rỗng; ứng dụng tự tô xanh lá phần làm tốt, đỏ vị trí lỗi ngôn ngữ, cam phần ngoài phạm vi, vàng câu nghi vấn AI có căn cứ.")
     corrected_sentence: str = Field(description="Phần viết đã sửa: một/nhiều câu, một/nhiều đoạn; giữ ngắt đoạn. Rỗng nếu chưa có bài viết.")
     matched_grammars: list[str] = Field(description="Tên chính xác mục tiêu đã dùng ĐÚNG trong câu gốc, không tính phần AI thêm.")
-    strengths: list[str] = Field(description="Ưu điểm cụ thể, trích dẫn chính xác từ/cụm từ người học thực sự viết.")
+    strengths: list[str] = Field(
+        default_factory=list,
+        description="Ưu điểm thực chất kèm trích dẫn; cấm khen xã giao hay câu đơn cơ bản. Trả [] nếu bài yếu hoặc lủng củng.",
+    )
     vocab_expansion: list[VocabItem]
     synonyms_antonyms: list[WordRelation]
     next_stage: Literal[1, 2, 3, 4]
@@ -164,7 +167,10 @@ class TutorResponse(BaseModel):
     assessment: RubricAssessment | None = Field(default=None, description="Chỉ phân tích điểm khi yêu cầu chấm và đúng đề; sai đề dừng ngay, trả null.")
     authorship_concerns: list[AuthorshipConcern] = Field(default_factory=list, description="Chỉ câu nguyên văn có căn cứ cụ thể cần xem lại; không khẳng định tác giả, không dùng để trừ điểm.")
     level_concerns: list[LevelConcern] = Field(default_factory=list, description="Đánh giá từ vựng VÀ ngữ pháp trong bài gốc; chỉ trích phần cần xem lại, phân biệt vượt TOPIK I với chưa học ở buổi này. Không coi là lỗi hay bằng chứng AI chỉ vì khó.")
-    positive_highlights: list[StrengthHighlight] = Field(default_factory=list, description="Các cụm/câu nguyên văn học sinh làm tốt trong bài gốc để tô xanh lá; không trùng phần sai hoặc nghi vấn AI.")
+    positive_highlights: list[StrengthHighlight] = Field(
+        default_factory=list,
+        description="Tối đa 1–2 cụm/câu làm tốt nổi bật để tô xanh lá; không khen câu đơn cơ bản/xã giao, trả [] nếu bài yếu hoặc lủng củng.",
+    )
 
     @model_validator(mode="before")
     @classmethod
