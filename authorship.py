@@ -9,18 +9,41 @@ TOOL_TRACE = re.compile(r"as an AI (?:language )?model|AI 언어 모델로서|�
                         r"là một (?:mô hình ngôn ngữ|trợ lý) AI", re.I)
 
 
+_DUNG_PREFIXES = (
+    "nội", "noi", "ứng", "ung", "tác", "tac",
+    "công", "cong", "hình", "hinh", "bao", "chân", "chan",
+)
+_NOT_NOI_DUNG = "".join(rf"(?<!{prefix}\s)" for prefix in _DUNG_PREFIXES)
+
+
 def _affirmative_claim(evidence, messages):
-    claim = re.compile(r"(?:dùng|dung|nhờ|nho|sử dụng|su dung).{0,35}(?:\bAI\b|ChatGPT|Gemini)|"
-                       r"(?:\bAI\b|ChatGPT|Gemini).{0,35}(?:viết|viet|tạo|tao|wrote|generated)", re.I)
-    negative = re.compile(r"không|khong|chưa|chua|chẳng|chang|never|did not|don't|didn't", re.I)
-    # Xét cả câu chứa trích dẫn để không biến 'không dùng AI' thành lời tự khai.
-    return any(evidence in message[start:end] and claim.search(message[start:end])
-               and not negative.search(message[start:end]) and "?" not in message[start:end]
-               for message in messages for start, end in sentence_spans(message))
+    claim = re.compile(
+        rf"\b(?:dùng|{_NOT_NOI_DUNG}dung|nhờ|nho|sử dụng|su dung)\b.{{0,35}}(?:\bAI\b|ChatGPT|Gemini)|"
+        r"\b(?:viết|viet)\b.{0,20}\b(?:bằng|bang)\b.{0,10}(?:\bAI\b|ChatGPT|Gemini)|"
+        r"(?:\bAI\b|ChatGPT|Gemini).{0,35}\b(?:(?<!tự\s)(?<!tu\s)(?:viết|viet)|tạo|tao|wrote|generated)\b",
+        re.I,
+    )
+    negative = re.compile(
+        r"\b(?:không|khong|chưa|chua|chẳng|chang|never|did not|don['’]t|didn['’]t)\b",
+        re.I,
+    )
+    # Xét phủ định trong cửa sổ cục bộ quanh lời tự khai thay vì cả câu dài.
+    for message in messages:
+        for start, end in sentence_spans(message):
+            sentence = message[start:end]
+            if evidence not in sentence or "?" in sentence:
+                continue
+            collapsed = " ".join(sentence.split())
+            for match in claim.finditer(collapsed):
+                window = collapsed[max(0, match.start() - 40):match.end()]
+                if not negative.search(window):
+                    return True
+    return False
 
 
 def sentence_spans(text):
-    for match in re.finditer(r'[^.!?。！？\n]+(?:[.!?。！？]+["”’\']?)?', text):
+    pattern = r'(?:[^.!?。！？\n]|(?<=\d)\.(?=\d))+(?:(?:(?<!\d)\.|\.(?!\d)|[!?。！？])+["”’\']?)?'
+    for match in re.finditer(pattern, text):
         part = match.group().strip()
         if part:
             start = match.start() + len(match.group()) - len(match.group().lstrip())
@@ -36,11 +59,14 @@ def grounded_concerns(source, concerns, references, learner_messages):
         if span not in sentences or span in seen or not item.reason.strip() or not item.evidence.strip():
             continue
         if item.basis == "Trùng bài tham khảo của gia sư":
-            # Loại câu ngắn thông dụng và phần chỉ là câu học sinh đã được sửa.
-            supported = len(re.sub(r"\s", "", item.quote)) >= 40 and any(
-                item.quote in reference.text and item.evidence in reference.text
-                and item.quote not in reference.student_original and item.quote not in reference.corrected
-                for reference in references)
+            # Loại câu ngắn thông dụng và phần chỉ là câu học sinh đã viết/được sửa ở bất kỳ tham khảo nào.
+            supported = (
+                len(re.sub(r"\s", "", item.quote)) >= 40
+                and not any(item.quote in reference.student_original or item.quote in reference.corrected
+                            for reference in references)
+                and any(item.quote in reference.text and item.evidence in reference.text
+                        for reference in references)
+            )
         elif item.basis == "Học sinh tự khai dùng AI":
             supported = item.evidence in learner_text and _affirmative_claim(item.evidence, learner_messages)
         else:

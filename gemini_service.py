@@ -1,6 +1,7 @@
 """Google GenAI SDK mới (google-genai), structured output với Pydantic."""
 
 import logging
+import re
 from itertools import islice
 from random import uniform
 from time import sleep
@@ -51,16 +52,30 @@ def _available_fallback(client, failed_model: str) -> str | None:
     return None
 
 
-def validate_beginner_output(response: TutorResponse) -> None:
+def _disallowed_concerns(text: str, assignment_prompt: str):
+    return [
+        item for item in known_level_concerns(text)
+        if not (item.kind == "Từ vựng" and assignment_prompt and item.label in assignment_prompt)
+    ]
+
+
+def validate_beginner_output(response: TutorResponse, assignment_prompt: str = "") -> None:
     # Lớp chặn bổ sung cho một số cấu trúc TOPIK II thường bị mô hình gợi ý nhầm.
     # Không dùng lớp này để tuyên bố tự động phân loại được toàn bộ từ vựng TOPIK.
-    korean_outputs = [response.corrected_sentence, response.reference_paragraph]
+    korean_outputs = [response.corrected_sentence, response.reference_paragraph, response.next_question]
+    korean_outputs += [error.correction for error in response.errors]
     korean_outputs += [entry.example for entry in response.vocab_expansion]
     korean_outputs += [entry.word for entry in response.vocab_expansion]
     korean_outputs += [word for entry in response.synonyms_antonyms for word in entry.synonyms + entry.antonyms]
-    korean_outputs += [item.simpler_alternative for item in response.level_concerns]
-    if any(known_level_concerns(text) for text in korean_outputs):
+    if any(_disallowed_concerns(text, assignment_prompt) for text in korean_outputs):
         raise ResponseContractError("Mô hình đưa vào cấu trúc vượt phạm vi Sơ cấp.")
+    for item in response.level_concerns:
+        concerns = _disallowed_concerns(item.simpler_alternative, assignment_prompt)
+        if not concerns:
+            continue
+        has_vi = bool(re.search(r"[A-Za-zÀ-ỹ]{2,}", item.simpler_alternative))
+        if any(not (has_vi and (concern.label == item.label or concern.quote in item.quote)) for concern in concerns):
+            raise ResponseContractError("Mô hình đưa vào cấu trúc vượt phạm vi Sơ cấp.")
 
 
 def get_tutor_response(session: LearningSession, text: str, api_key: str, model: str) -> TutorResponse:
@@ -68,20 +83,22 @@ def get_tutor_response(session: LearningSession, text: str, api_key: str, model:
         raise TutorServiceError("Gia sư chưa sẵn sàng. Vui lòng thử lại sau.")
     if not model.strip():
         raise TutorServiceError("Gia sư chưa sẵn sàng. Vui lòng thử lại sau.")
+    selected_model = resolve_model_name(model)
+    if not selected_model:
+        raise TutorServiceError("Gia sư chưa sẵn sàng. Vui lòng thử lại sau.")
     try:
         # Tường minh chọn HTTPX để việc bắt lỗi mạng nhất quán cả SDK 1.x–3.x.
         # Dùng context manager để đóng kết nối sau mỗi lượt, không cache key toàn cục.
-        with genai.Client(
+        with httpx.Client(timeout=45) as http_client, genai.Client(
             api_key=api_key.strip(),
             http_options=types.HttpOptions(
                 timeout=45_000,
                 api_version="v1beta",
                 # Tự quản lý retry có giới hạn ở trên; SDK log lỗi thô khi retry.
                 retry_options=types.HttpRetryOptions(attempts=1),
-                httpx_client=httpx.Client(timeout=45),
+                httpx_client=http_client,
             ),
         ) as client:
-            selected_model = resolve_model_name(model)
             contents = build_context(session, text)
             config = types.GenerateContentConfig(
                 system_instruction=SYSTEM_PROMPT,
@@ -101,16 +118,16 @@ def get_tutor_response(session: LearningSession, text: str, api_key: str, model:
                 # Chỉ có mô hình mặc định đã được xác nhận, không lấy chuỗi lỗi/khóa để log.
                 LOGGER.warning("Gemini selected an available fallback model: %s", fallback)
                 result = _generate_with_retry(client, model=fallback, contents=contents, config=config)
-        if not result.text:
+        if not result.text or not result.text.strip():
             raise TutorServiceError("Gemini chưa trả về nội dung. Hãy thử gửi lại bài sau một lúc.")
         response = TutorResponse.model_validate_json(result.text)
-        validate_beginner_output(response)
+        validate_beginner_output(response, session.assignment_prompt)
         validate_response(session, text, response)
         return response
     except TutorServiceError:
         raise
     except errors.APIError as exc:
-        code = exc.code if isinstance(exc.code, int) else 0
+        code = exc.code if isinstance(exc.code, int) and not isinstance(exc.code, bool) else 0
         # Chỉ ghi mã HTTP, không ghi exception, URL, headers, khóa hoặc bài viết.
         LOGGER.warning("Gemini request failed (HTTP %s)", code)
         if code == 401:

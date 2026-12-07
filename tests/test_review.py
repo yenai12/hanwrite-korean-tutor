@@ -1,4 +1,5 @@
 import unittest
+import unicodedata
 from html.parser import HTMLParser
 from io import BytesIO
 from types import SimpleNamespace
@@ -8,12 +9,12 @@ import httpx
 from docx import Document
 
 from assessment import total_score
-from authorship import grounded_concerns, review_authorship
+from authorship import grounded_concerns, review_authorship, sentence_spans
 from exporter import export_session
 from gemini_service import get_tutor_response
 from level_review import known_level_concerns, review_levels
-from models import AuthorshipConcern, LevelConcern, TutorReference, WritingError
-from rendering import highlight_review, review_parts
+from models import AuthorshipConcern, LevelConcern, StrengthHighlight, TutorReference, WritingError
+from rendering import character_counts, highlight_review, review_parts, sentence_count
 from settings import DEFAULT_MODEL
 from topics import LEVELS
 from workflow import LearningSession, apply_response
@@ -142,6 +143,139 @@ class ReviewTests(unittest.TestCase):
         updated = apply_response(session, source, actual)
         self.assertEqual(updated.last_review.level_concerns[0].quote, "더라도")
         self.assertEqual(updated.paragraph, response.corrected_sentence)
+
+    def test_positive_highlights_coalesce_and_suppress_under_warnings(self):
+        adjacent_text = "저는 김밥을 좋아해요."
+        adjacent_positives = [
+            StrengthHighlight(quote="저는 ", reason="Chủ ngữ đúng."),
+            StrengthHighlight(quote="김밥을 ", reason="Tân ngữ đúng."),
+            StrengthHighlight(quote="김밥을 좋아해요.", reason="Vị ngữ đúng."),
+        ]
+        parts = list(review_parts(adjacent_text, positives=adjacent_positives))
+        self.assertEqual(parts, [(adjacent_text, frozenset({"good-part"}))])
+        html = highlight_review(adjacent_text, positives=adjacent_positives)
+        self.assertEqual(html, f'<mark class="good-part">{adjacent_text}</mark>')
+
+        error_text = "저는 학생 이에요 공부해요. 김밥을 좋아해요."
+        error_parts = list(review_parts(
+            error_text,
+            errors=[spelling()],
+            positives=[StrengthHighlight(quote="저는 학생 이에요 공부해요.", reason="Có chủ ngữ và vị ngữ rõ.")],
+        ))
+        self.assertEqual(error_parts, [
+            ("저는 ", frozenset({"good-part"})),
+            ("학생 이에요", frozenset({"language-error"})),
+            (" 공부해요.", frozenset({"good-part"})),
+            (" 김밥을 좋아해요.", frozenset()),
+        ])
+        self.assertEqual(
+            highlight_review(
+                error_text,
+                errors=[spelling()],
+                positives=[StrengthHighlight(quote="저는 학생 이에요 공부해요.", reason="Có chủ ngữ và vị ngữ rõ.")],
+            ),
+            '<mark class="good-part">저는 </mark><mark class="language-error">학생 이에요</mark>'
+            '<mark class="good-part"> 공부해요.</mark> 김밥을 좋아해요.',
+        )
+
+        level_text = "비가 오더라도 가요."
+        level_parts = list(review_parts(
+            level_text,
+            levels=known_level_concerns(level_text),
+            positives=[StrengthHighlight(quote=level_text, reason="Câu trọn vẹn.")],
+        ))
+        self.assertEqual(level_parts, [
+            ("비가 오", frozenset({"good-part"})),
+            ("더라도", frozenset({"above-level"})),
+            (" 가요.", frozenset({"good-part"})),
+        ])
+
+        ai_text = "AI 언어 모델로서 저는 가요."
+        concern = AuthorshipConcern(quote=ai_text, basis="Dấu vết công cụ AI",
+                                    evidence="AI 언어 모델로서", reason="Cần xem lại.")
+        ai_parts = list(review_parts(
+            ai_text,
+            concerns=[concern],
+            positives=[StrengthHighlight(quote="저는 가요.", reason="Đúng cấu trúc.")],
+        ))
+        self.assertEqual(ai_parts, [(ai_text, frozenset({"ai-suspect"}))])
+
+    def test_character_counts_normalizes_nfc_and_sentence_count_handles_decimals(self):
+        nfd = unicodedata.normalize("NFD", "저는 학생이에요.\n")
+        self.assertEqual(character_counts(nfd), (10, 8))
+        self.assertEqual(sentence_count("저는 3.5시간 공부해요. 친구는 1.2km 걸어요."), 2)
+        self.assertEqual(sentence_count("하루에 3.5시간씩 한국어를 공부해요."), 1)
+
+    def test_level_review_preserves_overlapping_kinds_and_refines_patterns(self):
+        vocab_proposal = LevelConcern(
+            quote="섭취하더라도", kind="Từ vựng", label="섭취",
+            scope="Ngoài phạm vi Sơ cấp/TOPIK I", reason="Từ khó.", simpler_alternative="먹더라도",
+        )
+        updated_vocab = review_levels("섭취하더라도", [vocab_proposal])
+        self.assertEqual([(item.kind, item.label) for item in updated_vocab], [("Từ vựng", "섭취"), ("Ngữ pháp", "-더라도")])
+        self.assertEqual(updated_vocab[0].simpler_alternative, "먹더라도")
+        self.assertNotEqual(updated_vocab[1].simpler_alternative, "먹더라도")
+
+        grammar_proposal = LevelConcern(
+            quote="더라도", kind="Ngữ pháp", label="-더라도",
+            scope="Ngoài phạm vi Sơ cấp/TOPIK I", reason="Ngữ pháp khó.", simpler_alternative="먹어요",
+        )
+        updated_grammar = review_levels("섭취하더라도", [grammar_proposal])
+        self.assertEqual([(item.kind, item.label) for item in updated_grammar], [("Từ vựng", "섭취"), ("Ngữ pháp", "-더라도")])
+        self.assertEqual(updated_grammar[1].simpler_alternative, "먹어요")
+        self.assertIn("먹다", updated_grammar[0].simpler_alternative)
+
+        self.assertEqual(review_levels("시원하게 부는 바람에 기분이 좋아요.", []), [])
+        for text, expected_label in (
+            ("그러므로 학교에 가요.", "-(으)므로"),
+            ("열심히 공부하므로 잘해요.", "-(으)므로"),
+            ("매일 연습한 셈이다.", "-는 셈이다"),
+            ("한국어를 배우고자, 매일 공부해요.", "-고자"),
+        ):
+            with self.subTest(text=text):
+                labels = [item.label for item in review_levels(text, [])]
+                self.assertIn(expected_label, labels)
+
+    def test_authorship_confession_non_triggers_decimals_and_prior_student_original(self):
+        source = "저는 김밥을 좋아해요."
+        concern = AuthorshipConcern(quote=source, basis="Học sinh tự khai dùng AI", evidence="dùng AI", reason="Cần xem lại.")
+        self.assertEqual(
+            len(grounded_concerns(source, [concern], [], ["Em dùng AI viết câu này vì em không biết viết tiếng Hàn."])),
+            1,
+        )
+        self.assertEqual(
+            len(grounded_concerns(source, [concern], [], ["Em dùng AI để change vài từ."])),
+            1,
+        )
+        for evidence, message in (
+            ("nội dung AI", "Em xem nội dung AI."),
+            ("nội dung AI", "Em xem nội dung AI gợi ý rồi tự viết."),
+            ("noi dung AI", "Em doc noi dung AI thoi."),
+            ("change", "Em chỉ change từ này với gợi ý AI."),
+            ("dùng AI", "Em không dùng AI để change bài."),
+        ):
+            with self.subTest(message=message):
+                item = concern.model_copy(update={"evidence": evidence})
+                self.assertEqual(grounded_concerns(source, [item], [], [message]), [])
+
+        decimal_text = "저는 하루에 3.5시간 공부해요. 친구는 2.5시간 운동해요."
+        self.assertEqual(
+            [decimal_text[start:end] for start, end in sentence_spans(decimal_text)],
+            ["저는 하루에 3.5시간 공부해요.", "친구는 2.5시간 운동해요."],
+        )
+
+        long_sentence = "저는 한국어를 공부하고 친구들과 이야기하면서 매일 새로운 단어를 배우고 학교생활에 대해서도 글을 써요."
+        prior_ref = TutorReference(
+            text="다른 모범 문장입니다. " + long_sentence,
+            student_original=long_sentence,
+            corrected="수정한 다른 문장입니다.",
+        )
+        self.assertEqual(review_authorship(long_sentence, [], [prior_ref], []), [])
+        reused_concern = AuthorshipConcern(
+            quote=long_sentence, basis="Trùng bài tham khảo của gia sư",
+            evidence=long_sentence, reason="Trùng.",
+        )
+        self.assertEqual(grounded_concerns(long_sentence, [reused_concern], [prior_ref], []), [])
 
 
 if __name__ == "__main__":

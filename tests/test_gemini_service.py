@@ -6,6 +6,7 @@ from unittest.mock import patch
 import httpx
 
 from gemini_service import TutorServiceError, get_tutor_response
+from models import VocabItem
 from settings import DEFAULT_MODEL
 from topics import LEVELS
 from workflow import LearningSession
@@ -239,6 +240,54 @@ class GeminiServiceTests(unittest.TestCase):
                 "content": {"role": "model", "parts": [{"text": value.model_dump_json()}]}, "finishReason": "STOP"}]})
         with self.assertRaisesRegex(TutorServiceError, "cấu trúc"):
             self.call_with_transport(handler)
+
+    def test_whitespace_only_response_text_raises_tutor_service_error(self):
+        def handler(request):
+            return httpx.Response(200, json={"candidates": [{
+                "content": {"role": "model", "parts": [{"text": "   \n\t  "}]}, "finishReason": "STOP"}]})
+        with self.assertRaisesRegex(TutorServiceError, "chưa trả về nội dung"):
+            self.call_with_transport(handler)
+
+    def test_topik_ii_grammar_in_next_question_is_rejected(self):
+        def handler(request):
+            value = feedback(next_question="비가 오더라도 더 써 볼까요?")
+            return httpx.Response(200, json={"candidates": [{
+                "content": {"role": "model", "parts": [{"text": value.model_dump_json()}]}, "finishReason": "STOP"}]})
+        with self.assertRaisesRegex(TutorServiceError, "cấu trúc"):
+            self.call_with_transport(handler)
+
+    def test_assignment_prompt_vocab_is_allowed_only_when_present_in_prompt(self):
+        value = feedback(
+            "저는 탄수화물을 적당히 먹어요.",
+            vocab_expansion=[VocabItem(word="탄수화물", meaning="tinh bột", example="밥에는 탄수화물이 있어요.")],
+        )
+        def handler(request):
+            return httpx.Response(200, json={"candidates": [{
+                "content": {"role": "model", "parts": [{"text": value.model_dump_json()}]}, "finishReason": "STOP"}]})
+        self.session.assignment_prompt = "탄수화물이 있는 음식을 소개하세요."
+        actual = self.call_with_transport(handler)
+        self.assertEqual(actual.corrected_sentence, "저는 탄수화물을 적당히 먹어요.")
+        self.session.assignment_prompt = "좋아하는 음식을 소개하세요."
+        with self.assertRaisesRegex(TutorServiceError, "cấu trúc"):
+            self.call_with_transport(handler)
+
+    def test_participle_wind_phrase_is_allowed_in_tutor_output(self):
+        value = feedback("시원하게 부는 바람에 기분이 좋아요.")
+        def handler(request):
+            return httpx.Response(200, json={"candidates": [{
+                "content": {"role": "model", "parts": [{"text": value.model_dump_json()}]}, "finishReason": "STOP"}]})
+        actual = self.call_with_transport(handler)
+        self.assertEqual(actual.corrected_sentence, "시원하게 부는 바람에 기분이 좋아요.")
+
+    def test_empty_models_prefix_resolves_to_default_model_and_blank_rejects(self):
+        def handler(request):
+            self.assertIn(DEFAULT_MODEL, request.url.path)
+            return httpx.Response(200, json={"candidates": [{
+                "content": {"role": "model", "parts": [{"text": feedback().model_dump_json()}]}, "finishReason": "STOP"}]})
+        actual = self.call_with_transport(handler, model="models/ ")
+        self.assertEqual(actual.corrected_sentence, SENTENCES[0])
+        with self.assertRaisesRegex(TutorServiceError, "chưa sẵn sàng"):
+            get_tutor_response(self.session, SENTENCES[0], "not-a-real-key", "   ")
 
 
 if __name__ == "__main__":

@@ -122,27 +122,46 @@ class CurriculumContentTests(unittest.TestCase):
 
     def test_grammar_patterns_cover_real_inflections_and_reject_unrelated_forms(self):
         cases = (
-            ("unit06_lesson1", r"^에", ("저는 아홉 시에 학교에 갑니다.", "월요일에 한국어를 공부합니다."),
+            ("unit03_lesson1", LEVELS[0], r"에 있습니다",
+             ("도서관이 어디에 있습니까?",), ("공부가 재미있습니다.",)),
+            ("unit03_lesson2", LEVELS[0], r"-습니까\? / -ㅂ니까\?",
+             ("교실이 작습니까?",), ("날씨가 추우니까 집에 갑니다.", "그러니까 공부합니다.")),
+            ("unit04_lesson1", LEVELS[0], r"에서 오다",
+             ("어디에서 왔습니까?",), ("집에서 공부합니다.",)),
+            ("unit06_lesson1", LEVELS[0], r"^에",
+             ("저는 아홉 시에 학교에 갑니다.", "월요일에 한국어를 공부합니다.", "밤에 공부합니다.", "수업 시간에 질문합니다."),
              ("학교에 있습니다.", "도서관에서 공부합니다.")),
-            ("unit07_lesson1", r"^ㄹ", ("저는 하노이에 삽니다.", "김밥을 만듭니까?", "친구는 서울에 살아요."),
-             ("저는 한국어를 배웁니다.", "학생이 앉아요.")),
-            ("unit08_lesson1", r"아/어요", ("친구를 만나요.", "저는 오늘 바빠요.", "저는 한국어를 배워요."),
+            ("unit06_lesson1", LEVELS[0], r"부터",
+             ("아홉 시부터 열두 시까지예요.",), ("아홉 시에 만나요.",)),
+            ("unit07_lesson1", LEVELS[0], r"^ㄹ",
+             ("저는 하노이에 삽니다.", "김밥을 만듭니까?", "친구는 서울에 살아요.", "과일을 팔아요.", "그 이야기를 알아요."),
+             ("저는 한국어를 배웁니다.", "학생이 앉아요.", "사과를 삽니다.", "식사는 맛있어요.")),
+            ("unit08_lesson1", LEVELS[0], r"아/어요",
+             ("친구를 만나요.", "저는 오늘 바빠요.", "저는 한국어를 배워요.", "김치가 매워요.", "사과를 사요.", "집에서 자요."),
              ("저는 학생이에요.", "저는 민수예요.")),
-            ("unit08_lesson2", r"^ㄷ", ("학교까지 걸어요.", "음악을 들어요.", "친구에게 물어요."),
-             ("음악을 듣어요.", "한국어를 배워요.")),
-            ("unit09_lesson2", r"^ㅂ", ("겨울은 추워요.", "내일 더울 거예요.", "친구를 도와요."),
+            ("unit08_lesson2", LEVELS[0], r"^ㄷ",
+             ("학교까지 걸어요.", "음악을 들어요.", "친구에게 물어요.", "학교에 걸어가요."),
+             ("음악을 듣어요.", "한국어를 배워요.", "김밥을 만들어요.", "일이 힘들어요.")),
+            ("unit09_lesson1", LEVELS[0], r"러$",
+             ("운동을 하러 공원에 가요.",), ("여러 가지 계획을 세워요.",)),
+            ("unit09_lesson2", LEVELS[0], r"^ㅂ",
+             ("겨울은 추워요.", "내일 더울 거예요.", "친구를 도와요.", "어제는 추웠어요.", "아름다운 공원이에요.", "날씨가 추우니까 집에 있어요."),
              ("날씨가 춥어요.", "밥을 먹어요.")),
+            ("weekend", LEVELS[0], r"았/었어요",
+             ("주말에 친구를 만났어요.", "주말이 어땠어요?"), ("주말에 친구를 만나요.",)),
+            ("food", LEVELS[1], r"아/어서",
+             ("요즘 바빠서 집에서 쉬어요.", "시장에 가서 사과를 사요."), ("집에서 먹어요.",)),
         )
-        for topic_id, label_pattern, valid, unrelated in cases:
-            grammar = next(item for item in TOPIC_BY_ID[topic_id].grammars(LEVELS[0])
+        for topic_id, level, label_pattern, valid, unrelated in cases:
+            grammar = next(item for item in TOPIC_BY_ID[topic_id].grammars(level)
                            if re.search(label_pattern, item.label))
             for text in valid:
-                with self.subTest(topic=topic_id, example=text):
-                    session = LearningSession.new(topic_id, LEVELS[0])
+                with self.subTest(topic=topic_id, grammar=grammar.label, example=text):
+                    session = LearningSession.new(topic_id, level)
                     updated = apply_response(session, text, feedback(text, matched_grammars=[grammar.label]))
                     self.assertIn(grammar.label, updated.matched_grammars)
             for text in unrelated:
-                with self.subTest(topic=topic_id, unrelated=text):
+                with self.subTest(topic=topic_id, grammar=grammar.label, unrelated=text):
                     self.assertIsNone(re.search(grammar.pattern, text))
 
 

@@ -1,5 +1,6 @@
 """Xuất phiếu học tập thật bằng python-docx, không lưu khóa API vào tài liệu."""
 
+from dataclasses import replace
 from datetime import datetime
 from io import BytesIO
 import re
@@ -16,48 +17,62 @@ from assessment import deduction_rows, format_score, total_score
 from models import CRITERION_MAXIMA
 from rendering import character_counts, review_parts, sentence_count
 from topics import TOPIC_BY_ID
-from workflow import LearningSession
+from workflow import LearningSession, combined_review
+
+
+_HIGHLIGHT_STYLE = (
+    ("language-error", "FFE0E0", "9F2020"),
+    ("above-level", "FFE2BD", "7C3D00"),
+    ("good-part", "D7F3E3", "0F5132"),
+)
+
+
+def _shading(fill: str):
+    shade = OxmlElement("w:shd")
+    shade.set(qn("w:val"), "clear")
+    shade.set(qn("w:color"), "auto")
+    shade.set(qn("w:fill"), fill)
+    return shade
 
 
 def _font(style, size=12):
-    style.font.name = "Times New Roman"
-    style.font.size = Pt(size)
-    style.font.color.rgb = RGBColor.from_string("223A34")
     properties = style.element.get_or_add_rPr()
-    fonts = properties.find(qn("w:rFonts"))
-    if fonts is None:
-        fonts = OxmlElement("w:rFonts")
-        properties.append(fonts)
+    style.font.name = "Times New Roman"
+    fonts = properties.get_or_add_rFonts()
     for attr in ("asciiTheme", "hAnsiTheme", "eastAsiaTheme", "cstheme"):
         fonts.attrib.pop(qn(f"w:{attr}"), None)
     for attr, value in (("ascii", "Times New Roman"), ("hAnsi", "Times New Roman"),
                         ("eastAsia", "Malgun Gothic"), ("cs", "Times New Roman")):
         fonts.set(qn(f"w:{attr}"), value)
-    language = OxmlElement("w:lang")
+    style.font.color.rgb = RGBColor.from_string("223A34")
+    style.font.size = Pt(size)
+    language = properties.find(qn("w:lang"))
+    if language is None:
+        language = OxmlElement("w:lang")
+        properties.insert_element_before(language, "w:eastAsianLayout", "w:specVanish", "w:oMath")
     language.set(qn("w:val"), "vi-VN")
     language.set(qn("w:eastAsia"), "ko-KR")
-    properties.append(language)
 
 
 def _table(doc, headers, rows, widths):
     table = doc.add_table(rows=1, cols=len(headers))
-    table.alignment = WD_TABLE_ALIGNMENT.CENTER
-    table.autofit = False
     table.style = "Table Grid"
+    table.alignment = WD_TABLE_ALIGNMENT.CENTER
     borders = OxmlElement("w:tblBorders")
     for side in ("top", "left", "bottom", "right", "insideH", "insideV"):
         border = OxmlElement(f"w:{side}")
         for name, value in (("val", "single"), ("sz", "4"), ("color", "D9D9D9")):
             border.set(qn(f"w:{name}"), value)
         borders.append(border)
-    table._tbl.tblPr.append(borders)
+    table._tbl.tblPr.insert_element_before(
+        borders, "w:shd", "w:tblLayout", "w:tblCellMar", "w:tblLook", "w:tblCaption", "w:tblDescription", "w:tblPrChange"
+    )
+    table.autofit = False
     for column, width in zip(table.columns, widths):
         column.width = Inches(width)
     for cell, text in zip(table.rows[0].cells, headers):
         cell.text = text
-        shade = OxmlElement("w:shd")
-        shade.set(qn("w:fill"), "E7F0EC")
-        cell._tc.get_or_add_tcPr().append(shade)
+        cell._tc.get_or_add_tcPr().append(_shading("E7F0EC"))
         for run in cell.paragraphs[0].runs:
             run.bold = True
     header_repeat = OxmlElement("w:tblHeader")
@@ -68,7 +83,6 @@ def _table(doc, headers, rows, widths):
     for row in table.rows:
         for cell, width in zip(row.cells, widths):
             cell.width = Inches(width)
-            cell.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.TOP
             props = cell._tc.get_or_add_tcPr()
             margins = OxmlElement("w:tcMar")
             for side in ("top", "left", "bottom", "right"):
@@ -76,7 +90,12 @@ def _table(doc, headers, rows, widths):
                 margin.set(qn("w:w"), "90")
                 margin.set(qn("w:type"), "dxa")
                 margins.append(margin)
-            props.append(margins)
+            props.insert_element_before(
+                margins,
+                "w:textDirection", "w:tcFitText", "w:vAlign", "w:hideMark",
+                "w:headers", "w:cellIns", "w:cellDel", "w:cellMerge", "w:tcPrChange",
+            )
+            cell.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.TOP
             for paragraph in cell.paragraphs:
                 paragraph.paragraph_format.space_after = Pt(4)
                 for run in paragraph.runs:
@@ -86,28 +105,39 @@ def _table(doc, headers, rows, widths):
     return table
 
 
-def _writing(doc, text, concerns=(), errors=(), levels=()):
+def _writing(doc, text, concerns=(), errors=(), levels=(), positives=()):
     """Giữ các đoạn thực trong Word thay vì dồn cả bài vào một paragraph."""
+    source_text = text if (concerns or errors or levels or positives) else text.strip()
     paragraph = doc.add_paragraph()
-    for part, categories in review_parts(text.strip(), concerns, errors, levels):
+    for part, categories in review_parts(source_text, concerns, errors, levels, positives):
         for piece in re.split(r"(\n\s*\n)", part):
             if re.fullmatch(r"\n\s*\n", piece):
                 paragraph = doc.add_paragraph()
             elif piece:
                 run = paragraph.add_run(piece)
-                if "language-error" in categories or "above-level" in categories:
-                    is_error = "language-error" in categories
-                    shade = OxmlElement("w:shd")
-                    shade.set(qn("w:fill"), "FFE0E0" if is_error else "FFE2BD")
-                    run._r.get_or_add_rPr().append(shade)
-                    run.font.color.rgb = RGBColor.from_string("9F2020" if is_error else "7C3D00")
+                style = next(((fill, color) for name, fill, color in _HIGHLIGHT_STYLE if name in categories), None)
+                if style is not None:
+                    fill, text_color = style
+                    run.font.color.rgb = RGBColor.from_string(text_color)
+                    rpr = run._r.get_or_add_rPr()
+                    underline_color = (
+                        "C49A00" if "ai-suspect" in categories
+                        else "D97706" if "language-error" in categories and "above-level" in categories
+                        else None
+                    )
+                    if underline_color:
+                        underline = OxmlElement("w:u")
+                        underline.set(qn("w:val"), "single")
+                        underline.set(qn("w:color"), underline_color)
+                        rpr.append(underline)
+                    rpr.append(_shading(fill))
                 elif "ai-suspect" in categories:
                     run.font.highlight_color = WD_COLOR_INDEX.YELLOW
-                if "ai-suspect" in categories and len(categories) > 1:
-                    underline = OxmlElement("w:u")
-                    underline.set(qn("w:val"), "single")
-                    underline.set(qn("w:color"), "C49A00")
-                    run._r.get_or_add_rPr().append(underline)
+
+
+def _draft_review(session: LearningSession):
+    """Tạo review gộp cho bản nháp đã lưu, bỏ qua lượt chấm bị dừng hoặc bị từ chối."""
+    return combined_review(replace(session, final_response=None, final_original="", last_review=None))
 
 
 def export_session(session: LearningSession) -> bytes:
@@ -120,7 +150,7 @@ def export_session(session: LearningSession) -> bytes:
     section.top_margin = section.bottom_margin = Inches(0.85)
     section.left_margin = section.right_margin = Inches(1)
     for name, size in (("Normal", 12), ("Title", 19), ("Heading 1", 15),
-                       ("Heading 2", 13), ("List Bullet", 12), ("Footer", 10)):
+                       ("Heading 2", 13), ("List Bullet", 12), ("Footer", 10), ("Table Grid", 11)):
         _font(doc.styles[name], size)
     normal = doc.styles["Normal"].paragraph_format
     normal.line_spacing = 1.1
@@ -161,31 +191,81 @@ def export_session(session: LearningSession) -> bytes:
     doc.add_heading("Bài viết của học sinh", 1)
     original = session.final_original or session.student_draft
     response = session.final_response
-    concerns = response.authorship_concerns if response else []
-    review = session.last_review if session.last_review and session.last_review.original == original else None
-    errors = response.errors if response else review.errors if review else []
-    levels = review.level_concerns if review else getattr(response, "level_concerns", []) if response else []
-    if review:
-        concerns = review.authorship_concerns
-    _writing(doc, original, concerns, errors, levels)
-    if response or session.last_review:
-        doc.add_paragraph("Đỏ: lỗi ngôn ngữ; cam: ngoài phạm vi đang học; vàng: nghi vấn hỗ trợ AI. Dấu vượt trình độ/nghi vấn không tự trừ điểm.")
-    if concerns:
-        doc.add_paragraph("Vàng: câu có dấu hiệu cần trao đổi về hỗ trợ AI; không kết luận tác giả và không tự trừ điểm.")
-        for item in concerns:
-            doc.add_paragraph(item.reason, style="List Bullet")
-    if not response and session.last_review and not review:
-        last = session.last_review
+    stopped = response is not None and not response.task_relevance.on_topic
+    active_review = combined_review(session)
+    if stopped:
+        original_review = active_review if (active_review and active_review.original == original) else None
+        concerns = original_review.authorship_concerns if original_review else response.authorship_concerns
+        errors, levels, positives = [], [], []
+    else:
+        if active_review and active_review.original == original:
+            original_review = active_review
+        elif not response and session.sentences:
+            original_review = _draft_review(session)
+        else:
+            original_review = None
+        if original_review is not None:
+            concerns = original_review.authorship_concerns
+            errors = original_review.errors
+            levels = original_review.level_concerns
+            positives = getattr(original_review, "positive_highlights", [])
+        elif response:
+            concerns = response.authorship_concerns
+            errors = response.errors
+            levels = getattr(response, "level_concerns", [])
+            positives = getattr(response, "positive_highlights", [])
+        else:
+            concerns, errors, levels, positives = [], [], [], []
+
+    _writing(doc, original, concerns, errors, levels, positives)
+    ran_review = (
+        (original_review is not None and (original_review.language_reviewed or bool(concerns)))
+        or (response is not None and (response.accepted or bool(concerns)))
+    )
+    if ran_review:
+        doc.add_paragraph("Đỏ: lỗi ngôn ngữ; xanh: phần làm tốt; cam: ngoài phạm vi đang học; vàng: nghi vấn hỗ trợ AI. Dấu vượt trình độ/nghi vấn không tự trừ điểm.")
+    for item in concerns:
+        doc.add_paragraph(f"«{item.quote}» — {item.reason}", style="List Bullet")
+
+    if not stopped and not response and active_review and active_review.original != original:
         doc.add_heading("Phần gốc vừa được nhận xét", 2)
-        _writing(doc, last.original, last.authorship_concerns, last.errors, last.level_concerns)
-        levels = last.level_concerns
+        rejected_positives = getattr(active_review, "positive_highlights", [])
+        _writing(doc, active_review.original, active_review.authorship_concerns,
+                 active_review.errors, active_review.level_concerns, rejected_positives)
+        for item in active_review.authorship_concerns:
+            doc.add_paragraph(f"«{item.quote}» — {item.reason}", style="List Bullet")
+
+    if positives:
+        doc.add_heading("Phần làm tốt cần ghi nhận", 2)
+        for item in positives:
+            doc.add_paragraph(f"«{item.quote}» — {item.reason}", style="List Bullet")
     if levels:
         doc.add_heading("Phần vượt phạm vi cần xem lại", 2)
         for item in levels:
             doc.add_paragraph(f"{item.kind}: {item.quote}. {item.scope}. {item.reason}", style="List Bullet")
             doc.add_paragraph(f"Cách diễn đạt đơn giản hơn: {item.simpler_alternative}")
             doc.add_paragraph(item.source)
-    stopped = response is not None and not response.task_relevance.on_topic
+
+    if stopped and session.sentences:
+        doc.add_heading("Bản nháp trước đó", 1)
+        doc.add_paragraph("Phần viết đúng đề trước lượt chấm bị dừng vẫn được giữ nguyên.")
+        preserved = _draft_review(session)
+        if session.student_draft != session.draft:
+            doc.add_heading("Bài viết gốc đã lưu", 2)
+        _writing(
+            doc,
+            preserved.original,
+            preserved.authorship_concerns,
+            preserved.errors,
+            preserved.level_concerns,
+            getattr(preserved, "positive_highlights", []),
+        )
+        if session.student_draft != session.draft:
+            doc.add_heading("Bản ghép đã chỉnh sửa", 2)
+            _writing(doc, session.draft)
+        with_spaces, without_spaces = character_counts(session.draft)
+        doc.add_paragraph(f"Ký tự bản nháp: {with_spaces} có khoảng trắng; {without_spaces} không có khoảng trắng.")
+
     if not stopped:
         doc.add_heading("Bản đã sửa", 1)
         _writing(doc, session.paragraph)
@@ -210,7 +290,7 @@ def export_session(session: LearningSession) -> bytes:
                    [(item.criterion, f"{format_score(item.score)}/{format_score(CRITERION_MAXIMA[item.criterion])}", item.comment)
                     for item in response.scores], (1.8, 1.0, 3.7))
             doc.add_heading("Chi tiết trừ điểm độ chính xác", 2)
-            for _, amount, error in deduction_rows(original, response.errors):
+            for _, amount, error in deduction_rows(session.final_original, response.errors):
                 doc.add_paragraph(f"−{format_score(float(amount))}: {error.category}, {error.original} → {error.correction}. {error.explanation}", style="List Bullet")
             if not response.errors:
                 doc.add_paragraph("Không có lỗi: 2 điểm.")
@@ -252,6 +332,7 @@ def export_session(session: LearningSession) -> bytes:
         doc.add_paragraph("Chưa có cặp từ phù hợp được ghi nhận.")
 
     footer = section.footer.paragraphs[0]
+    footer.style = doc.styles["Footer"]
     footer.text = "Hanwrite — Từ ý tưởng đến bài viết"
     alignment_tab = OxmlElement("w:ptab")
     for attribute, value in (("alignment", "right"), ("relativeTo", "margin"), ("leader", "none")):

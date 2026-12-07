@@ -6,14 +6,15 @@ from zipfile import ZipFile
 from docx import Document
 
 from exporter import export_session
-from models import (CohesionReview, ConnectorUse, ContentReview, IdeaEvidence, OutlineItem, QuestionReview,
-                    RubricAssessment, TaskRelevance, TutorResponse, VocabItem, WordRelation, WritingError)
+from models import (AuthorshipConcern, CohesionReview, ConnectorUse, ContentReview, IdeaEvidence, OutlineItem,
+                    QuestionReview, RubricAssessment, StrengthHighlight, TaskRelevance, TutorResponse, VocabItem,
+                    WordRelation, WritingError)
 from prompts import build_context
 from rendering import character_counts, make_diff, sanitize_diff
 from topics import LEVELS, TOPICS
 from workflow import (LearningSession, ResponseContractError, Stage, WRITING_TYPES, apply_control_request,
-                      apply_response, is_final_request, split_submission, submission_hint, submission_text,
-                      upgrade_session)
+                      apply_response, combined_review, is_final_request, split_submission, submission_hint,
+                      submission_text, upgrade_session)
 
 SENTENCES = ("저는 민수예요.", "저는 하노이에 살아요.", "저는 학생이에요.", "한국어를 배우고 싶어요.")
 PARAGRAPH = "저는 민수예요. 저는 하노이에 살아요. 그리고 저는 학생이에요. 한국어를 배우고 싶어요."
@@ -234,6 +235,120 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(upgraded.writing_type, WRITING_TYPES[0])
         self.assertEqual(upgraded.outline, [])
 
+    def test_matched_grammars_pruned_when_replace_last_or_replace_all_removes_grammar(self):
+        session = LearningSession.new("introduction", LEVELS[0])
+        session = apply_response(session, "저는 민수예요.", feedback("저는 민수예요.", matched_grammars=["은/는", "이에요/예요"]))
+        session = apply_response(session, "친구를 만나요.", feedback("친구를 만나요.", matched_grammars=["-아/어요"]))
+        self.assertEqual(session.matched_grammars, {"은/는", "이에요/예요", "-아/어요"})
+        session = apply_response(
+            session, "학생이에요.",
+            feedback("학생이에요.", matched_grammars=["이에요/예요"], draft_action="replace_last"),
+        )
+        self.assertEqual(session.matched_grammars, {"은/는", "이에요/예요"})
+        session = apply_response(
+            session, "Bản mới:\n만나요.",
+            feedback("만나요.", matched_grammars=["-아/어요"]),
+        )
+        self.assertEqual(session.matched_grammars, {"-아/어요"})
+
+    def test_finalize_with_vietnamese_note_falls_back_to_student_draft(self):
+        empty = LearningSession.new("introduction", LEVELS[0])
+        text = "Chấm bài\nEm xong rồi ạ"
+        self.assertEqual(split_submission(text), ("finalize", "Em xong rồi ạ"))
+        self.assertIsNotNone(submission_hint(empty, text))
+        self.assertIsNotNone(apply_control_request(empty, text))
+
+        session = apply_response(empty, SENTENCES[0], feedback())
+        self.assertEqual(submission_text(session, text), SENTENCES[0])
+        self.assertIsNone(submission_hint(session, text))
+        self.assertIsNone(apply_control_request(session, text))
+        graded = apply_response(session, text, feedback(SENTENCES[0], final=True))
+        self.assertEqual(graded.stage, Stage.SUMMARY)
+        self.assertEqual(graded.final_original, SENTENCES[0])
+
+    def test_empty_revise_request_is_handled_locally(self):
+        session = apply_response(LearningSession.new("introduction", LEVELS[0]), SENTENCES[0], feedback())
+        for text in ("Bản mới:", "Bản mới:\n   "):
+            with self.subTest(text=text):
+                updated = apply_control_request(session, text)
+                self.assertIsNotNone(updated)
+                self.assertEqual(updated.student_draft, SENTENCES[0])
+                self.assertIn("Bản mới:", updated.messages[-1].content)
+
+    def test_rejected_response_rejects_errors_or_corrected_sentence(self):
+        session = LearningSession.new("introduction", LEVELS[0])
+        error = WritingError(category="Giãn chữ", original="학생 이에요", correction="학생이에요", explanation="Viết liền.")
+        for changes in (
+            {"corrected_sentence": "저는 학생이에요."},
+            {"errors": [error]},
+            {"corrected_sentence": "저는 학생이에요.", "task_relevance": TaskRelevance(on_topic=True, reason="Đúng chủ đề.")},
+            {"errors": [error], "task_relevance": TaskRelevance(on_topic=True, reason="Đúng chủ đề.")},
+        ):
+            with self.subTest(changes=list(changes)), self.assertRaises(ResponseContractError):
+                apply_response(session, "Em viết câu này thế nào?", feedback("", accepted=False, **changes))
+
+    def test_replace_last_allowed_on_empty_draft_for_control_intents(self):
+        session = LearningSession.new("introduction", LEVELS[0])
+        with self.assertRaises(ResponseContractError):
+            apply_response(session, SENTENCES[0], feedback(SENTENCES[0], draft_action="replace_last"))
+        for text, final in (("Bản mới:\n" + SENTENCES[0], False), ("Ghép bài:\n" + SENTENCES[0], False),
+                            ("Chấm bài:\n" + SENTENCES[0], True)):
+            with self.subTest(text=text):
+                updated = apply_response(session, text, feedback(SENTENCES[0], final=final, draft_action="replace_last"))
+                self.assertEqual(len(updated.sentences), 1)
+                self.assertEqual(updated.student_draft, SENTENCES[0])
+
+    def test_positive_highlights_grounding_and_filtering(self):
+        source = "AI 언어 모델로서 저는 학생 이에요. 김밥을 좋아해요."
+        error = WritingError(category="Giãn chữ", original="학생 이에요", correction="학생이에요", explanation="Viết liền.")
+        concern = AuthorshipConcern(quote="AI 언어 모델로서 저는 학생 이에요.", basis="Dấu vết công cụ AI",
+                                    evidence="AI 언어 모델로서", reason="Cần xem lại.")
+        valid = StrengthHighlight(quote="김밥을 좋아해요.", reason="Dùng đúng tiểu từ và đuôi câu.")
+        highlights = [
+            valid,
+            StrengthHighlight(quote="김밥을 좋아해요.", reason="Trùng vị trí đã chọn."),
+            StrengthHighlight(quote="저는", reason="   "),
+            StrengthHighlight(quote="없는 구절", reason="Không có trong bài."),
+            StrengthHighlight(quote="학생 이에요", reason="Trùng chính xác lỗi."),
+            StrengthHighlight(quote="AI 언어 모델로서 저는 학생 이에요.", reason="Trùng chính xác câu nghi vấn."),
+        ]
+        updated = apply_response(
+            LearningSession.new("introduction", LEVELS[0]),
+            source,
+            feedback(source.replace("학생 이에요", "학생이에요"), errors=[error],
+                     authorship_concerns=[concern], positive_highlights=highlights),
+        )
+        self.assertEqual(updated.last_review.positive_highlights, [valid])
+        self.assertEqual(updated.sentences[0].positive_highlights, [valid])
+
+    def test_combined_review_aggregates_multi_turn_annotations_and_remaps_occurrences(self):
+        ai_sentence = "AI 언어 모델로서 저는 한국어를 도와줄 수 있어요."
+        first = f"{ai_sentence} 저는 학생 이에요. 비가 오더라도 집에서 공부해요."
+        second = f"동생도 학생 이에요. {ai_sentence} 눈이 오더라도 학교에서 공부해요."
+        session = LearningSession.new("introduction", LEVELS[0])
+        session = apply_response(
+            session, first,
+            feedback("저는 한국어를 공부해요. 저는 학생이에요.",
+                     errors=[WritingError(category="Giãn chữ", original="학생 이에요", correction="학생이에요", explanation="Viết liền.")],
+                     positive_highlights=[StrengthHighlight(quote="공부해요.", reason="Chia đuôi đúng.")]),
+        )
+        session = apply_response(
+            session, second,
+            feedback("동생도 학생이에요. 학교에서 공부해요.",
+                     errors=[WritingError(category="Giãn chữ", original="학생 이에요", correction="학생이에요", explanation="Viết liền.")],
+                     positive_highlights=[StrengthHighlight(quote="공부해요.", reason="Chia đuôi đúng ở lượt 2.")]),
+        )
+        review = combined_review(session)
+        self.assertEqual(review.original, f"{first} {second}")
+        self.assertEqual([(item.original, item.occurrence) for item in review.errors],
+                         [("학생 이에요", 1), ("학생 이에요", 2)])
+        self.assertEqual([(item.quote, item.occurrence) for item in review.positive_highlights],
+                         [("공부해요.", 1), ("공부해요.", 2)])
+        self.assertEqual([(item.quote, item.occurrence) for item in review.level_concerns],
+                         [("더라도", 1), ("더라도", 2)])
+        self.assertEqual([(item.quote, item.occurrence) for item in review.authorship_concerns],
+                         [(ai_sentence, 1), (ai_sentence, 2)])
+
 
 class RenderingTests(unittest.TestCase):
     def test_diff_escapes_html_and_represents_particle_and_spacing_changes(self):
@@ -297,6 +412,43 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(paragraphs.count(second), 3)
         self.assertIn("Dạng bài: Bài văn nhiều đoạn.", paragraphs)
         self.assertIn("Mạch ý của học sinh", paragraphs)
+
+    def test_pre_grading_multi_turn_export_preserves_red_and_green_highlights(self):
+        session = LearningSession.new("introduction", LEVELS[0])
+        session = apply_response(
+            session, "저는 학생 이에요. 김밥을 좋아해요.",
+            feedback("저는 학생이에요. 김밥을 좋아해요.",
+                     errors=[WritingError(category="Giãn chữ", original="학생 이에요", correction="학생이에요", explanation="Viết liền.")],
+                     positive_highlights=[StrengthHighlight(quote="김밥을 좋아해요.", reason="Đúng tiểu từ và đuôi câu.")]),
+        )
+        session = apply_response(
+            session, "동생도 학생 이에요. 매일 운동해요.",
+            feedback("동생도 학생이에요. 매일 운동해요.",
+                     errors=[WritingError(category="Giãn chữ", original="학생 이에요", correction="학생이에요", explanation="Viết liền.")],
+                     positive_highlights=[StrengthHighlight(quote="매일 운동해요.", reason="Diễn đạt tự nhiên.")]),
+        )
+        doc = Document(BytesIO(export_session(session)))
+        xml = doc.element.xml
+        self.assertIn('w:fill="D7F3E3"', xml)
+        self.assertIn('w:fill="FFE0E0"', xml)
+        self.assertIn('w:val="clear"', xml)
+        original_paragraph = next(p for p in doc.paragraphs if "김밥을 좋아해요." in p.text and "매일 운동해요." in p.text)
+        fills_by_text = []
+        for run in original_paragraph.runs:
+            shd = run._r.find(".//{http://schemas.openxmlformats.org/wordprocessingml/2006/main}shd")
+            if shd is not None:
+                val_attr = shd.get("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}val")
+                fill_attr = shd.get("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}fill")
+                fills_by_text.append((run.text, fill_attr, val_attr))
+        self.assertEqual(fills_by_text, [
+            ("학생 이에요", "FFE0E0", "clear"),
+            ("김밥을 좋아해요.", "D7F3E3", "clear"),
+            ("학생 이에요", "FFE0E0", "clear"),
+            ("매일 운동해요.", "D7F3E3", "clear"),
+        ])
+        text = "\n".join(p.text for p in doc.paragraphs)
+        self.assertIn("xanh: phần làm tốt", text)
+        self.assertIn("Phần làm tốt cần ghi nhận", text)
 
 
 if __name__ == "__main__":

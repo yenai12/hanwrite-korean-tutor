@@ -7,10 +7,13 @@ from dataclasses import MISSING, dataclass, field, fields
 from enum import IntEnum
 from uuid import uuid4
 
-from assessment import calculate_scores, evidence_span
+from pydantic import ValidationError
+
+from assessment import calculate_scores, evidence_span, resolve_evidence_span
 from authorship import review_authorship
 from level_review import review_levels
-from models import AuthorshipConcern, OutlineItem, TutorReference, TutorResponse, VocabItem, WordRelation, WritingError, WritingReview
+from models import (AuthorshipConcern, LevelConcern, OutlineItem, StrengthHighlight, TutorReference,
+                    TutorResponse, VocabItem, WordRelation, WritingError, WritingReview, _plain_model_data)
 from rendering import contains_hangul
 from topics import TOPIC_BY_ID
 
@@ -44,7 +47,7 @@ def default_assignment(topic_id, writing_type):
 def _normalize(text: str) -> str:
     text = text.casefold().replace("đ", "d")
     return " ".join("".join(char for char in unicodedata.normalize("NFD", text)
-                            if unicodedata.category(char) != "Mn").split()).strip(" /:.,!?")
+                            if unicodedata.category(char) != "Mn").split()).strip(" /:.,!?：")
 
 
 _REQUESTS = {
@@ -61,8 +64,10 @@ def split_submission(text: str) -> tuple[str, str]:
     """Tách lời điều khiển khỏi bài viết, không đưa lời điều khiển vào diff/điểm."""
     stripped = text.strip()
     header, separator, body = stripped.partition("\n")
-    if ":" in header:
-        label, _, same_line = header.partition(":")
+    colon = re.search(r"[:：]", header)
+    if colon:
+        label = header[:colon.start()]
+        same_line = header[colon.end():]
         rest = same_line + ("\n" + body if separator else "")
     else:
         label, rest = header, body if separator else ""
@@ -81,7 +86,9 @@ def is_final_request(text: str) -> bool:
 
 def submission_text(session: "LearningSession", text: str) -> str:
     intent, body = split_submission(text)
-    return session.student_draft if intent == "finalize" and not body else body
+    if intent == "finalize" and not contains_hangul(body) and contains_hangul(session.student_draft):
+        return session.student_draft
+    return body
 
 
 def assembly_guidance(session: "LearningSession") -> str:
@@ -116,6 +123,10 @@ class SentenceRecord:
     original: str
     corrected: str
     errors: list[WritingError]
+    level_concerns: list[LevelConcern] = field(default_factory=list)
+    authorship_concerns: list[AuthorshipConcern] = field(default_factory=list)
+    positive_highlights: list[StrengthHighlight] = field(default_factory=list)
+    matched_grammars: set[str] = field(default_factory=set)
 
 
 @dataclass
@@ -195,14 +206,54 @@ class LearningSession:
         return result
 
 
+def _fill_dataclass_defaults(instance, cls) -> None:
+    for item in fields(cls):
+        if item.name not in vars(instance):
+            if item.default_factory is not MISSING:
+                setattr(instance, item.name, item.default_factory())
+            elif item.default is not MISSING:
+                setattr(instance, item.name, deepcopy(item.default))
+
+
+def _normalize_model_list(items, cls):
+    return [item if isinstance(item, cls) else cls.model_validate(_plain_model_data(item)) for item in items]
+
+
 def upgrade_session(session: LearningSession) -> LearningSession:
     """Giữ bản nháp phiên cũ khi cập nhật mã, bổ sung trường mới chưa có."""
-    for item in fields(LearningSession):
-        if item.name not in vars(session):
-            if item.default_factory is not MISSING:
-                setattr(session, item.name, item.default_factory())
-            elif item.default is not MISSING:
-                setattr(session, item.name, deepcopy(item.default))
+    _fill_dataclass_defaults(session, LearningSession)
+    for part in session.sentences:
+        _fill_dataclass_defaults(part, SentenceRecord)
+        part.errors = _normalize_model_list(part.errors, WritingError)
+        part.level_concerns = _normalize_model_list(part.level_concerns, LevelConcern)
+        part.authorship_concerns = _normalize_model_list(part.authorship_concerns, AuthorshipConcern)
+        part.positive_highlights = _normalize_model_list(part.positive_highlights, StrengthHighlight)
+    if session.matched_grammars and session.sentences and not any(part.matched_grammars for part in session.sentences):
+        grammars = TOPIC_BY_ID[session.topic_id].grammars(session.level)
+        for part in session.sentences:
+            for grammar in grammars:
+                if (grammar.label in session.matched_grammars and re.search(grammar.pattern, part.original)
+                        and re.search(grammar.pattern, part.corrected)):
+                    part.matched_grammars.add(grammar.label)
+    for message in session.messages:
+        _fill_dataclass_defaults(message, ChatMessage)
+        message.errors = _normalize_model_list(message.errors, WritingError)
+        message.authorship_concerns = _normalize_model_list(message.authorship_concerns, AuthorshipConcern)
+        if message.writing_review is not None:
+            message.writing_review = WritingReview.model_validate(message.writing_review)
+    session.outline = _normalize_model_list(session.outline, OutlineItem)
+    session.vocabulary = _normalize_model_list(session.vocabulary, VocabItem)
+    session.relations = _normalize_model_list(session.relations, WordRelation)
+    session.ai_references = _normalize_model_list(session.ai_references, TutorReference)
+    if session.last_review is not None:
+        session.last_review = WritingReview.model_validate(session.last_review)
+    if session.final_response is not None:
+        try:
+            session.final_response = TutorResponse.model_validate(session.final_response)
+        except ValidationError:
+            session.final_response, session.final_original = None, ""
+            if session.stage == Stage.SUMMARY:
+                session.stage = Stage.ASSEMBLY
     if not session.current_question:
         session.current_question = DEVELOP_QUESTION if session.sentences else TOPIC_BY_ID[session.topic_id].questions[0].markdown()
     if not session.assignment_prompt:
@@ -228,10 +279,16 @@ def upgrade_session(session: LearningSession) -> LearningSession:
     if session.last_review is None and session.final_response and session.final_original:
         response = session.final_response
         levels = review_levels(session.final_original, getattr(response, "level_concerns", [])) if response.accepted else []
-        concerns = review_authorship(session.final_original, response.authorship_concerns, session.ai_references,
+        concerns = review_authorship(session.final_original, getattr(response, "authorship_concerns", []), session.ai_references,
                                      [item.content for item in session.messages if item.role == "user"])
-        session.last_review = WritingReview(original=session.final_original, errors=response.errors,
-            level_concerns=levels, authorship_concerns=concerns, language_reviewed=response.accepted)
+        session.last_review = WritingReview(
+            original=session.final_original,
+            errors=response.errors,
+            level_concerns=levels,
+            authorship_concerns=concerns,
+            positive_highlights=getattr(response, "positive_highlights", []),
+            language_reviewed=response.accepted,
+        )
     return session
 
 
@@ -251,10 +308,12 @@ def apply_control_request(session: LearningSession, text: str) -> LearningSessio
     hint = submission_hint(session, text)
     if hint:
         content = hint
-    elif body or intent not in {"compose", "develop"}:
+    elif body or intent not in {"compose", "develop", "revise"}:
         return None
     elif intent == "compose":
         content = assembly_guidance(session) if session.sentences else "Mình cần một phần nháp tiếng Hàn của bạn trước. Bạn muốn bắt đầu bằng ý nào?"
+    elif intent == "revise":
+        content = "Bạn hãy gửi lại toàn bộ đoạn hoặc bài tiếng Hàn đã chỉnh sửa ngay sau nhãn **Bản mới:** hoặc **Sửa toàn bài:** nhé."
     else:
         content = "Mình tiếp tục phát triển bài theo ý của bạn nhé. " + DEVELOP_QUESTION
     updated = deepcopy(session)
@@ -262,6 +321,7 @@ def apply_control_request(session: LearningSession, text: str) -> LearningSessio
         updated.stage = Stage.ASSEMBLY
     elif intent == "develop":
         updated.stage = Stage.SENTENCES if session.sentences else Stage.IDEAS
+        updated.current_question = DEVELOP_QUESTION
     updated.messages.extend([ChatMessage("user", text), ChatMessage("assistant", content)])
     return updated
 
@@ -282,15 +342,18 @@ def validate_response(session: LearningSession, text: str, response: TutorRespon
         except ValueError as error:
             raise ResponseContractError(str(error)) from None
     if not response.accepted:
+        if response.corrected_sentence.strip() or response.errors:
+            raise ResponseContractError("Bài chưa được nhận không thể có bản sửa hoặc lỗi ngôn ngữ.")
         return
     source = submission_text(session, text)
     if not contains_hangul(source) or not contains_hangul(response.corrected_sentence):
         raise ResponseContractError("Bài được nhận nhưng chưa có phần viết tiếng Hàn.")
-    if not response.strengths:
+    if not any(item.strip() for item in response.strengths):
         raise ResponseContractError("Thiếu nhận xét ưu điểm của bài viết.")
     if not response.vocab_expansion and not response.synonyms_antonyms:
         raise ResponseContractError("Thiếu kiến thức mở rộng cho bài viết.")
-    if response.draft_action == "replace_last" and not session.sentences:
+    intent, _ = split_submission(text)
+    if response.draft_action == "replace_last" and not session.sentences and intent not in {"finalize", "compose", "revise"}:
         raise ResponseContractError("Chưa có phần viết trước để thay thế.")
     if is_final_request(text):
         if not contains_hangul(response.reference_paragraph):
@@ -308,29 +371,107 @@ def _merge_by(items, additions, attribute):
             items.append(item)
 
 
+def _ground_errors(source: str, errors: list[WritingError]) -> list[WritingError]:
+    grounded = []
+    for item in errors:
+        resolved = resolve_evidence_span(source, item.original, item.occurrence)
+        if resolved is None:
+            continue
+        resolved_quote, resolved_occurrence, _ = resolved
+        grounded.append(item.model_copy(update={"original": resolved_quote, "occurrence": resolved_occurrence}))
+    return grounded
+
+
+def _ground_positive_highlights(
+    source: str,
+    highlights: list[StrengthHighlight],
+    errors: list[WritingError],
+    concerns: list[AuthorshipConcern],
+) -> list[StrengthHighlight]:
+    blocked_spans = {
+        span
+        for span in (
+            [evidence_span(source, item.original, item.occurrence) for item in errors]
+            + [evidence_span(source, item.quote, item.occurrence) for item in concerns]
+        )
+        if span is not None
+    }
+    grounded, seen_spans = [], set()
+    for item in highlights:
+        if not item.reason.strip():
+            continue
+        resolved = resolve_evidence_span(source, item.quote, item.occurrence)
+        if resolved is None:
+            continue
+        resolved_quote, resolved_occurrence, span = resolved
+        if span in blocked_spans or span in seen_spans:
+            continue
+        seen_spans.add(span)
+        grounded.append(item.model_copy(update={"quote": resolved_quote, "occurrence": resolved_occurrence}))
+    return grounded
+
+
 def apply_response(session: LearningSession, text: str, response: TutorResponse) -> LearningSession:
     """Cập nhật nguyên tử; số câu không quyết định bước, AI không được tự chấm bài."""
     validate_response(session, text, response)
     response = response.model_copy(deep=True)
     updated = deepcopy(session)
     source = submission_text(session, text)
-    if response.accepted and not is_final_request(text):
-        response.errors = [item for item in response.errors if evidence_span(source, item.original, item.occurrence)]
+    if not response.accepted:
+        response.errors = []
+        response.level_concerns = []
+        response.positive_highlights = []
+    elif not is_final_request(text):
+        response.errors = _ground_errors(source, response.errors)
     learner_messages = [item.content for item in session.messages if item.role == "user"] + [text]
     response.authorship_concerns = review_authorship(source, response.authorship_concerns, session.ai_references, learner_messages)
     response.level_concerns = review_levels(source, response.level_concerns) if response.accepted else []
+    response.positive_highlights = (
+        _ground_positive_highlights(source, response.positive_highlights, response.errors, response.authorship_concerns)
+        if response.accepted else []
+    )
     review = None
     if contains_hangul(source):
-        review = WritingReview(original=source, errors=response.errors, level_concerns=response.level_concerns,
-                               authorship_concerns=response.authorship_concerns, language_reviewed=response.accepted)
+        review = WritingReview(
+            original=source,
+            errors=response.errors,
+            level_concerns=response.level_concerns,
+            authorship_concerns=response.authorship_concerns,
+            positive_highlights=response.positive_highlights,
+            language_reviewed=response.accepted,
+        )
         updated.last_review = review
-    updated.messages.append(ChatMessage("user", text, authorship_concerns=response.authorship_concerns,
-                                       writing_review=review if review and source in text else None))
+    in_user_message = bool(review and source in text)
+    updated.messages.append(
+        ChatMessage(
+            "user",
+            text,
+            authorship_concerns=response.authorship_concerns if in_user_message else [],
+            writing_review=review if in_user_message else None,
+        )
+    )
     intent, _ = split_submission(text)
     content, diff = response.reply_markdown.strip(), ""
     if response.accepted:
         corrected = response.corrected_sentence.strip()
-        record = SentenceRecord(source, corrected, response.errors)
+        turn_grammars = {
+            grammar.label
+            for grammar in TOPIC_BY_ID[session.topic_id].grammars(session.level)
+            if (
+                grammar.label in response.matched_grammars
+                and re.search(grammar.pattern, source)
+                and re.search(grammar.pattern, corrected)
+            )
+        }
+        record = SentenceRecord(
+            source,
+            corrected,
+            response.errors,
+            level_concerns=response.level_concerns,
+            authorship_concerns=response.authorship_concerns,
+            positive_highlights=response.positive_highlights,
+            matched_grammars=turn_grammars,
+        )
         action = "replace_all" if intent in {"finalize", "compose", "revise"} else response.draft_action
         if action == "replace_all":
             updated.sentences = [record]
@@ -338,6 +479,7 @@ def apply_response(session: LearningSession, text: str, response: TutorResponse)
             updated.sentences[-1] = record
         else:
             updated.sentences.append(record)
+        updated.matched_grammars = {label for part in updated.sentences for label in part.matched_grammars}
         if is_final_request(text):
             response.scores = calculate_scores(source, response, session.assignment_questions)
             updated.final_original, updated.final_response = source, response
@@ -347,10 +489,6 @@ def apply_response(session: LearningSession, text: str, response: TutorResponse)
         else:
             updated.final_original, updated.final_response = "", None
             updated.stage = Stage.ASSEMBLY if intent == "compose" or (session.stage == Stage.ASSEMBLY and action == "replace_all") else Stage.SENTENCES
-        for grammar in TOPIC_BY_ID[session.topic_id].grammars(session.level):
-            if (grammar.label in response.matched_grammars and re.search(grammar.pattern, source)
-                    and re.search(grammar.pattern, corrected)):
-                updated.matched_grammars.add(grammar.label)
         for strength in response.strengths:
             quote = source if len(source) <= 240 else source[:237] + "…"
             entry = f'“{quote}” — {strength}'
@@ -377,3 +515,50 @@ def apply_response(session: LearningSession, text: str, response: TutorResponse)
             content += "\n\nKhi muốn sắp xếp bản nháp, bạn có thể gõ **ghép bài**; nếu còn ý, mình tiếp tục viết cùng bạn."
     updated.messages.append(ChatMessage("assistant", content, diff, response.errors))
     return updated
+
+
+def _remap_items(items, part_original: str, combined_text: str, base_offset: int, quote_attr: str):
+    remapped = []
+    for item in items:
+        quote = getattr(item, quote_attr)
+        local_span = evidence_span(part_original, quote, item.occurrence)
+        if local_span is None:
+            continue
+        global_start = base_offset + local_span[0]
+        occurrence = next(
+            (index for index, match in enumerate(re.finditer(re.escape(quote), combined_text), 1)
+             if match.start() == global_start),
+            None,
+        )
+        if occurrence is not None:
+            remapped.append(item.model_copy(update={"occurrence": occurrence}))
+    return remapped
+
+
+def combined_review(session: LearningSession) -> WritingReview | None:
+    """Gộp đánh dấu các phần đã viết để hiển thị khớp vị trí trên toàn bộ bản nháp gốc."""
+    if session.final_response and session.final_original:
+        return session.last_review
+    if session.last_review and not session.last_review.language_reviewed:
+        return session.last_review
+    if not session.sentences:
+        return session.last_review
+    if len(session.sentences) == 1 and session.last_review and session.last_review.original == session.sentences[0].original:
+        return session.last_review
+    combined_text = " ".join(part.original for part in session.sentences)
+    errors, levels, concerns, highlights = [], [], [], []
+    offset = 0
+    for part in session.sentences:
+        errors.extend(_remap_items(part.errors, part.original, combined_text, offset, "original"))
+        levels.extend(_remap_items(getattr(part, "level_concerns", []), part.original, combined_text, offset, "quote"))
+        concerns.extend(_remap_items(getattr(part, "authorship_concerns", []), part.original, combined_text, offset, "quote"))
+        highlights.extend(_remap_items(getattr(part, "positive_highlights", []), part.original, combined_text, offset, "quote"))
+        offset += len(part.original) + 1
+    return WritingReview(
+        original=combined_text,
+        errors=errors,
+        level_concerns=levels,
+        authorship_concerns=concerns,
+        positive_highlights=highlights,
+        language_reviewed=True,
+    )

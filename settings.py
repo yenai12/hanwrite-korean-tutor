@@ -18,8 +18,10 @@ MODEL_MIGRATIONS = {
 
 
 def resolve_model_name(value: str) -> str:
-    name = value.strip().removeprefix("models/")
-    return MODEL_MIGRATIONS.get(name, name) or DEFAULT_MODEL
+    name = value.strip()
+    if name.lower().startswith("models/"):
+        name = name[len("models/"):].strip()
+    return MODEL_MIGRATIONS.get(name.lower(), name) or DEFAULT_MODEL
 
 
 @dataclass(frozen=True)
@@ -35,17 +37,16 @@ def load_server_settings(env_file: Path, cloud_secrets: Mapping[str, Any] | None
     Chỉ đọc tên cấu hình cần dùng; lỗi đọc Secrets không được lộ ra giao diện.
     """
     try:
-        local_config = dotenv_values(env_file)
+        local_config = dotenv_values(env_file, encoding="utf-8-sig")
     except (OSError, UnicodeError):
         local_config = {}
 
     def clean(value: Any) -> str:
         return value.strip() if isinstance(value, str) else ""
 
-    def setting(name: str) -> str:
-        value = clean(local_config.get(name)) or clean(os.getenv(name))
-        if value or cloud_secrets is None:
-            return value
+    def from_cloud(name: str) -> str:
+        if cloud_secrets is None:
+            return ""
         try:
             return clean(cloud_secrets.get(name))
         except Exception:
@@ -53,7 +54,15 @@ def load_server_settings(env_file: Path, cloud_secrets: Mapping[str, Any] | None
             # phân tích thô vì lỗi có thể chứa một phần giá trị bí mật.
             return ""
 
+    def setting(*names: str) -> str:
+        for getter in (local_config.get, os.getenv, from_cloud):
+            for name in names:
+                value = clean(getter(name))
+                if value:
+                    return value
+        return ""
+
     return ServerSettings(
-        api_key=setting("GEMINI_API_KEY") or setting("GOOGLE_API_KEY"),
+        api_key=setting("GEMINI_API_KEY", "GOOGLE_API_KEY"),
         model=resolve_model_name(setting("GEMINI_MODEL")),
     )

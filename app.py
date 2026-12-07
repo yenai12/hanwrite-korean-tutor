@@ -15,7 +15,7 @@ from rendering import character_counts, highlight_review, sentence_count
 from settings import ServerSettings, load_server_settings
 from topics import LEVELS, TOPIC_BY_ID, TOPIC_GROUPS
 from workflow import (LearningSession, ResponseContractError, STAGE_NAMES, WRITING_TYPES, Stage, apply_control_request,
-                      apply_response, default_assignment, upgrade_session)
+                      apply_response, combined_review, default_assignment, upgrade_session)
 
 BASE_DIR = Path(__file__).resolve().parent
 LOGGER = logging.getLogger(__name__)
@@ -119,12 +119,25 @@ def render_message(message):
     with st.chat_message(message.role, avatar="🌿" if message.role == "assistant" else "✍️"):
         concerns = getattr(message, "authorship_concerns", [])
         review = getattr(message, "writing_review", None)
-        if message.role == "user" and (review or concerns):
-            st.markdown(f'<div class="draft-text">{highlight_review(message.content, concerns, review.errors if review else [], review.level_concerns if review else [])}</div>', unsafe_allow_html=True)
+        if message.role == "user" and review is not None:
+            prefix, sep, tail = message.content.partition(review.original)
+            if sep:
+                highlighted = highlight_review(
+                    review.original,
+                    concerns or review.authorship_concerns,
+                    review.errors,
+                    review.level_concerns,
+                    getattr(review, "positive_highlights", []),
+                )
+                rendered = f"{escape(prefix)}{highlighted}{escape(tail)}"
+            else:
+                rendered = escape(message.content)
+            st.markdown(f'<div class="chat-review-text">{rendered}</div>', unsafe_allow_html=True)
         else:
             st.markdown(message.content)
         for error in message.errors:
-            st.caption(f"{error.category} · {error.original} → {error.correction}: {error.explanation}")
+            caption = f"{error.category} · {error.original} → {error.correction}: {error.explanation}"
+            st.caption(caption.replace("~", "\\~"))
 
 
 def render_chat(session, settings: ServerSettings):
@@ -166,7 +179,7 @@ def render_chat(session, settings: ServerSettings):
         except TutorServiceError as error:
             st.session_state.service_error = str(error)
             st.session_state.failed_submission = text
-        except (ValidationError, ResponseContractError):
+        except (ValidationError, ResponseContractError, ValueError):
             # Không log exception/traceback: có thể chứa bài viết hoặc bí mật.
             LOGGER.warning("Tutor response processing failed validation (R001)")
             st.session_state.service_error = (
@@ -181,36 +194,47 @@ def render_chat(session, settings: ServerSettings):
 
 
 def render_original_review(review):
+    positives = getattr(review, "positive_highlights", [])
     with st.container(border=True, key="original_review"):
         st.markdown("#### Bài gốc · Lỗi & phần cần xem lại")
-        st.markdown(f'<div class="draft-text">{highlight_review(review.original, review.authorship_concerns, review.errors, review.level_concerns)}</div>', unsafe_allow_html=True)
-        st.caption("Đỏ: lỗi ngôn ngữ · Cam: ngoài phạm vi đang học · Vàng: nghi vấn hỗ trợ AI. Khi trùng dấu, màu lỗi/phạm vi ưu tiên; gạch chân vàng giữ dấu nghi vấn AI.")
+        st.markdown(
+            f'<div class="draft-text">{highlight_review(review.original, review.authorship_concerns, review.errors, review.level_concerns, positives)}</div>',
+            unsafe_allow_html=True,
+        )
+        st.caption("Đỏ: lỗi ngôn ngữ · Xanh: phần làm tốt · Cam: ngoài phạm vi đang học · Vàng: nghi vấn hỗ trợ AI. Khi trùng dấu, màu lỗi/phạm vi ưu tiên; gạch chân vàng giữ dấu nghi vấn AI.")
         if not review.language_reviewed:
             st.caption("Lượt này chưa phân tích lỗi ngôn ngữ vì bài chưa được nhận; xem hướng dẫn quay lại đề.")
         elif not review.errors:
             st.caption("Gia sư chưa ghi nhận lỗi ngôn ngữ trong lượt này.")
-        with st.expander("Giải thích lỗi và phần vượt phạm vi", expanded=bool(review.errors or review.level_concerns)):
-            for error in review.errors:
-                st.write(f"Lỗi {error.category}: {error.original} → {error.correction}")
-                st.caption(error.explanation)
-            for item in review.level_concerns:
-                st.write(f"{item.kind} · {item.quote} · {item.scope}")
-                st.write(item.reason)
-                st.write(f"Cách diễn đạt đơn giản hơn: {item.simpler_alternative}")
-                st.caption(item.source)
-            if not review.level_concerns and review.language_reviewed:
-                st.caption("Chưa ghi nhận phần vượt phạm vi. Nhận xét của gia sư không thay thế việc đối chiếu giáo trình.")
+        if review.language_reviewed or review.errors or review.level_concerns or positives:
+            with st.expander(
+                "Giải thích phần làm tốt, lỗi và vượt phạm vi",
+                expanded=bool(review.errors or review.level_concerns or positives),
+            ):
+                for item in positives:
+                    st.write(f"Làm tốt: «{item.quote}» — {item.reason}".replace("~", "\\~"))
+                for error in review.errors:
+                    st.write(f"Lỗi {error.category}: {error.original} → {error.correction}".replace("~", "\\~"))
+                    st.caption(error.explanation.replace("~", "\\~"))
+                for item in review.level_concerns:
+                    st.write(f"{item.kind} · {item.quote} · {item.scope}".replace("~", "\\~"))
+                    st.write(item.reason.replace("~", "\\~"))
+                    st.write(f"Cách diễn đạt đơn giản hơn: {item.simpler_alternative}".replace("~", "\\~"))
+                    st.caption(item.source.replace("~", "\\~"))
+                if not review.level_concerns and review.language_reviewed:
+                    st.caption("Chưa ghi nhận phần vượt phạm vi. Nhận xét của gia sư không thay thế việc đối chiếu giáo trình.")
         if review.authorship_concerns:
             for concern in review.authorship_concerns:
-                st.write(f"Nghi vấn AI cần xem lại: {concern.reason}")
+                st.write(f"Nghi vấn AI cần xem lại («{concern.quote}»): {concern.reason}")
         else:
             st.caption("Chưa có căn cứ cụ thể để đánh dấu câu nghi vấn AI; điều này không xác nhận nguồn gốc bài viết.")
         st.caption("Dấu vượt trình độ và nghi vấn AI không tự trừ điểm. Văn hay/ít lỗi không đủ để kết luận AI viết.")
 
 
 def render_draft(session):
-    if session.last_review:
-        render_original_review(session.last_review)
+    review = combined_review(session)
+    if review:
+        render_original_review(review)
     with st.container(border=True, key="draft_panel"):
         st.markdown('<div class="paper-korean">나의 글</div><div class="paper-heading"><strong>Bản nháp đã sửa</strong>'
                     f'<span class="pill">{sentence_count(session.paragraph)} câu</span></div>', unsafe_allow_html=True)
@@ -226,7 +250,7 @@ def render_draft(session):
     with st.expander("Mạch ý của bạn", expanded=bool(session.outline)):
         if session.outline:
             for index, item in enumerate(session.outline, 1):
-                st.markdown(f"**{index}. {escape(item.heading)}**")
+                st.markdown(f"**{index}. {item.heading}**")
                 st.write(item.idea)
         else:
             st.caption("Dàn ý sẽ hình thành từ những điều bạn chia sẻ. Bạn có thể đổi thứ tự hoặc bỏ ý bất cứ lúc nào.")
@@ -264,8 +288,8 @@ def render_draft(session):
                 if not rows:
                     st.write("Không có lỗi: 2 điểm.")
                 for _, amount, error in rows:
-                    st.write(f"−{format_score(float(amount))} · {error.category} · {error.original} → {error.correction}")
-                    st.caption(error.explanation)
+                    st.write(f"−{format_score(float(amount))} · {error.category} · {error.original} → {error.correction}".replace("~", "\\~"))
+                    st.caption(error.explanation.replace("~", "\\~"))
             with st.expander("Bản tham khảo tự nhiên hơn · TOPIK I", expanded=True):
                 st.text(response.reference_paragraph)
 
@@ -274,7 +298,7 @@ def render_notebook(session):
     st.markdown("#### Điểm sáng của bài")
     if session.strengths:
         for strength in session.strengths:
-            st.markdown(f"- {strength}")
+            st.markdown(f"- {' '.join(strength.splitlines())}")
     else:
         st.caption("Sau câu đầu tiên, những điều bạn làm tốt sẽ được ghi lại ở đây.")
     st.divider()
@@ -318,6 +342,7 @@ def render_tracker(session):
                                mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                                type="primary", width="stretch", on_click="ignore")
         except Exception:
+            LOGGER.warning("Failed to export session to docx")
             st.error("Chưa tạo được phiếu Word. Bài vẫn còn trong phiên; hãy thử tải lại sau.")
 
 
@@ -329,6 +354,12 @@ def main():
     settings = load_server_settings(BASE_DIR / ".env", st.secrets)
     topic, level, writing_type, assignment, reset = sidebar()
     session = st.session_state.get("lesson")
+    if session is not None and (
+        getattr(session, "topic_id", None) not in TOPIC_BY_ID
+        or getattr(session, "level", None) not in LEVELS
+        or getattr(session, "writing_type", None) not in WRITING_TYPES
+    ):
+        session = None
     if session is not None:
         session = upgrade_session(session)
     if session is None or session.topic_id != topic.id or session.level != level or session.writing_type != writing_type or session.assignment_prompt != assignment or reset:

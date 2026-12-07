@@ -15,16 +15,18 @@ VOCAB_RULES = (
     ("영양소", "고급", "몸에 좋은 것, nếu giữ đúng ý muốn nói"),
     ("탄수화물", "고급", "Giải thích bằng từ quen thuộc, hoặc giữ thuật ngữ nếu đề yêu cầu rồi trao đổi với giáo viên"),
 )
+_NIEUN_SYLLABLES = "".join(chr(0xAC00 + i * 28 + 4) for i in range(19 * 21))
+
 GRAMMAR_RULES = (
     ("-더라도", r"더라도", "Dùng hai câu ngắn và từ nối phù hợp; giữ ý nhượng bộ."),
-    ("-는 바람에", r"는\s*바람에", "Nêu sự việc và kết quả bằng hai câu ngắn, nối bằng 그래서 khi phù hợp."),
+    ("-는 바람에", r"(?<!(?<![가-힣])부)는\s*바람에", "Nêu sự việc và kết quả bằng hai câu ngắn, nối bằng 그래서 khi phù hợp."),
     ("-기 마련이다", r"기\s*마련(?:이[가-힣]*|입니다|이다)?", "Diễn đạt điều thường xảy ra bằng 보통 và câu ngắn."),
     ("-기는커녕", r"기는커녕", "Tách các ý phủ định thành hai câu, giải thích rõ sự đối chiếu."),
     ("-을 뿐만 아니라", r"뿐만\s*아니라", "Có thể dùng hai câu ngắn nối bằng 그리고 hoặc 또한 khi giữ đúng ý."),
     ("-는 반면에", r"는\s*반면에", "Dùng hai câu và 하지만 khi phù hợp với ý đối chiếu."),
-    ("-고자", r"고자(?=\s)", "Diễn đạt ý muốn bằng -고 싶다 nếu phù hợp ngữ cảnh."),
-    ("-는 셈이다", r"는\s*셈(?:이[가-힣]*|입니다|이다)?", "Giải thích trực tiếp ý kết luận bằng những câu ngắn."),
-    ("-(으)므로", r"으므로", "Có thể dùng hai câu nêu nguyên nhân và kết quả, nối bằng 그래서."),
+    ("-고자", r"고자(?=[\s,.!?]|$)", "Diễn đạt ý muốn bằng -고 싶다 nếu phù hợp ngữ cảnh."),
+    ("-는 셈이다", rf"(?:(?:는|은|ㄴ)\s*|[{_NIEUN_SYLLABLES}]\s+)셈(?:이[가-힣]*|입니다|이다)?", "Giải thích trực tiếp ý kết luận bằng những câu ngắn."),
+    ("-(으)므로", r"(?:으|[가-힣])므로(?=[\s,.!?]|$)", "Có thể dùng hai câu nêu nguyên nhân và kết quả, nối bằng 그래서."),
 )
 
 
@@ -51,16 +53,34 @@ def known_level_concerns(text):
     return result
 
 
+def _overlaps(first: tuple[int, int], second: tuple[int, int]) -> bool:
+    return first[0] < second[1] and second[0] < first[1]
+
+
 def review_levels(text, proposed):
     known = known_level_concerns(text)
+    known_spans = [evidence_span(text, entry.quote, entry.occurrence) for entry in known]
+    updated_known: set[int] = set()
+    extra_proposed, extra_spans = [], []
     for item in proposed:
         span = evidence_span(text, item.quote, item.occurrence)
         if span is None or not item.reason.strip() or not item.label.strip() or not item.simpler_alternative.strip():
             continue
-        overlap = next((entry for entry in known if (other := evidence_span(text, entry.quote, entry.occurrence))
-                        and span[0] < other[1] and other[0] < span[1]), None)
-        if overlap:
-            overlap.simpler_alternative = item.simpler_alternative
-        else:
-            known.append(item.model_copy(update={"source": "Ước lượng của gia sư AI; cần đối chiếu giáo trình"}))
-    return sorted(known, key=lambda item: evidence_span(text, item.quote, item.occurrence))
+        overlapping = [
+            index for index, other in enumerate(known_spans)
+            if other is not None and _overlaps(span, other)
+        ]
+        if overlapping:
+            target = next(
+                (index for index in overlapping if known[index].kind == item.kind),
+                overlapping[0],
+            )
+            if target not in updated_known:
+                known[target] = known[target].model_copy(update={"simpler_alternative": item.simpler_alternative})
+                updated_known.add(target)
+            continue
+        if any(_overlaps(span, other) for other in extra_spans):
+            continue
+        extra_proposed.append(item.model_copy(update={"source": "Ước lượng của gia sư AI; cần đối chiếu giáo trình"}))
+        extra_spans.append(span)
+    return sorted(known + extra_proposed, key=lambda item: evidence_span(text, item.quote, item.occurrence))

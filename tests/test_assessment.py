@@ -7,8 +7,8 @@ from docx.enum.text import WD_COLOR_INDEX
 from assessment import calculate_scores, deduction_rows, total_score
 from authorship import grounded_concerns
 from exporter import export_session
-from models import (AuthorshipConcern, CriterionScore, IdeaEvidence, QuestionReview, TaskRelevance,
-                    TutorReference, TutorResponse, WritingError)
+from models import (AuthorshipConcern, ConnectorUse, CriterionScore, IdeaEvidence, QuestionReview,
+                    TaskRelevance, TutorReference, TutorResponse, WritingError)
 from prompts import build_context
 from rendering import highlight_suspicions
 from topics import LEVELS
@@ -195,6 +195,57 @@ class RubricTests(unittest.TestCase):
         self.assertIn("김밥을 만들어요.", text)
         self.assertNotIn("Tổng điểm", text)
         self.assertNotIn("Bản đã sửa", text)
+
+    def test_non_connector_korean_clauses_do_not_trigger_missing_connector_error(self):
+        non_connectors = (
+            "저는 그림을 그리고 싶어요.",
+            "친구를 따라서 갔어요.",
+            "공부하는 반면에 동생은 놀아요.",
+            "그러면 안 돼요.",
+        )
+        for sentence in non_connectors:
+            with self.subTest(sentence=sentence):
+                response = feedback(sentence, final=True)
+                response.assessment.cohesion.connectors = []
+                self.assertEqual(points(response, sentence)["Liên kết"], 0.0)
+        combined = " ".join(non_connectors)
+        response = feedback(combined, final=True)
+        response.assessment.cohesion.connectors = []
+        self.assertEqual(points(response, combined)["Liên kết"], 0.0)
+
+    def test_overlapping_or_nested_idea_evidence_cannot_inflate_very_rich_band(self):
+        source = "저는 민수예요. 하노이에 살아요."
+        for ideas in (
+            [IdeaEvidence(quote="저는 민수예요.", description="Ý 1"),
+             IdeaEvidence(quote="저는", description="Ý 2"),
+             IdeaEvidence(quote="민수예요.", description="Ý 3")],
+            [IdeaEvidence(quote="저는 민수", description="Ý 1"),
+             IdeaEvidence(quote="민수예요.", description="Ý 2"),
+             IdeaEvidence(quote="하노이에 살아요.", description="Ý 3")],
+        ):
+            with self.subTest(quotes=[item.quote for item in ideas]):
+                response = feedback(source, final=True)
+                response.assessment.content.band = "Rất phong phú"
+                response.assessment.content.score = 2.0
+                response.assessment.content.questions = [QuestionReview(question_number=1, ideas=ideas)]
+                with self.assertRaises(ValueError):
+                    points(response, source)
+
+    def test_overlapping_connector_use_spans_are_rejected(self):
+        source = "예를 들면 저는 김밥을 좋아해요."
+        for pair in (("예를 들면", "들면"), ("예를", "예를 들면")):
+            with self.subTest(pair=pair):
+                response = feedback(source, final=True)
+                response.assessment.cohesion.connectors = [
+                    ConnectorUse(quote=pair[0], occurrence=1, appropriate=True, explanation="Liên từ 1."),
+                    ConnectorUse(quote=pair[1], occurrence=1, appropriate=True, explanation="Liên từ 2."),
+                ]
+                with self.assertRaises(ValueError):
+                    points(response, source)
+
+    def test_empty_questions_list_is_rejected(self):
+        with self.assertRaises(ValueError):
+            calculate_scores(PARAGRAPH, feedback(PARAGRAPH, final=True), [])
 
 
 class AuthorshipTests(unittest.TestCase):

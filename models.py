@@ -15,6 +15,11 @@ class TextEvidence(BaseModel):
     occurrence: int = Field(default=1, ge=1, description="Lần xuất hiện của trích dẫn trong bài gốc, đếm từ 1.")
 
 
+class StrengthHighlight(TextEvidence):
+    quote: str = Field(min_length=1, description="Trích nguyên văn cụm/câu học sinh làm tốt trong bài gốc.")
+    reason: str = Field(min_length=1, description="Giải thích ngắn vì sao phần này làm tốt.")
+
+
 class IdeaEvidence(TextEvidence):
     description: str
 
@@ -81,7 +86,7 @@ class WordRelation(BaseModel):
 
 class WritingError(BaseModel):
     category: ErrorCategory
-    original: str
+    original: str = Field(min_length=1)
     correction: str
     explanation: str
     occurrence: int = Field(default=1, ge=1)
@@ -112,6 +117,7 @@ class WritingReview(BaseModel):
     errors: list[WritingError] = Field(default_factory=list)
     level_concerns: list[LevelConcern] = Field(default_factory=list)
     authorship_concerns: list[AuthorshipConcern] = Field(default_factory=list)
+    positive_highlights: list[StrengthHighlight] = Field(default_factory=list)
     language_reviewed: bool = True
 
     @model_validator(mode="before")
@@ -136,7 +142,7 @@ class OutlineItem(BaseModel):
 
 class TutorResponse(BaseModel):
     reply_markdown: str = Field(description="Phản hồi thân thiện bằng tiếng Việt; không tự đặt câu hỏi tiếp theo.")
-    diff_html: str = Field(description="Trả chuỗi rỗng; ứng dụng tự tô đỏ vị trí lỗi, cam phần vượt phạm vi, vàng câu nghi vấn AI có căn cứ.")
+    diff_html: str = Field(description="Trả chuỗi rỗng; ứng dụng tự tô xanh lá phần làm tốt, đỏ vị trí lỗi ngôn ngữ, cam phần ngoài phạm vi, vàng câu nghi vấn AI có căn cứ.")
     corrected_sentence: str = Field(description="Phần viết đã sửa: một/nhiều câu, một/nhiều đoạn; giữ ngắt đoạn. Rỗng nếu chưa có bài viết.")
     matched_grammars: list[str] = Field(description="Tên chính xác mục tiêu đã dùng ĐÚNG trong câu gốc, không tính phần AI thêm.")
     strengths: list[str] = Field(description="Ưu điểm cụ thể, trích dẫn chính xác từ/cụm từ người học thực sự viết.")
@@ -158,3 +164,9 @@ class TutorResponse(BaseModel):
     assessment: RubricAssessment | None = Field(default=None, description="Chỉ phân tích điểm khi yêu cầu chấm và đúng đề; sai đề dừng ngay, trả null.")
     authorship_concerns: list[AuthorshipConcern] = Field(default_factory=list, description="Chỉ câu nguyên văn có căn cứ cụ thể cần xem lại; không khẳng định tác giả, không dùng để trừ điểm.")
     level_concerns: list[LevelConcern] = Field(default_factory=list, description="Đánh giá từ vựng VÀ ngữ pháp trong bài gốc; chỉ trích phần cần xem lại, phân biệt vượt TOPIK I với chưa học ở buổi này. Không coi là lỗi hay bằng chứng AI chỉ vì khó.")
+    positive_highlights: list[StrengthHighlight] = Field(default_factory=list, description="Các cụm/câu nguyên văn học sinh làm tốt trong bài gốc để tô xanh lá; không trùng phần sai hoặc nghi vấn AI.")
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_related_models(cls, value):
+        return _plain_model_data(value)

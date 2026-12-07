@@ -1,6 +1,7 @@
 """Không hiển thị HTML tùy ý do mô hình hoặc học sinh cung cấp."""
 
 import re
+import unicodedata
 from difflib import SequenceMatcher
 from html import escape
 from html.parser import HTMLParser
@@ -59,7 +60,8 @@ def make_diff(original: str, corrected: str) -> str:
 
 
 def character_counts(text: str) -> tuple[int, int]:
-    return len(text), len(re.sub(r"\s", "", text))
+    normalized = unicodedata.normalize("NFC", text)
+    return len(normalized), len(re.sub(r"\s", "", normalized))
 
 
 def contains_hangul(text: str) -> bool:
@@ -67,7 +69,7 @@ def contains_hangul(text: str) -> bool:
 
 
 def sentence_count(text: str) -> int:
-    return len([piece for piece in re.split(r"[.!?。！？\n]+", text.strip()) if contains_hangul(piece)])
+    return len([piece for piece in re.split(r"(?:(?<!\d)\.(?!\d)|[!?\n。！？])+", text.strip()) if contains_hangul(piece)])
 
 
 def highlighted_parts(text, concerns):
@@ -88,25 +90,40 @@ def highlight_suspicions(text, concerns):
                    for part, marked in highlighted_parts(text, concerns))
 
 
-def review_parts(text, concerns=(), errors=(), levels=()):
-    """Chia tại mọi ranh giới, giữ cả cảnh báo lồng nhau mà không mất văn bản."""
+def review_parts(text, concerns=(), errors=(), levels=(), positives=()):
+    """Chia tại mọi ranh giới, giữ cảnh báo lồng nhau, gộp đoạn liền kề cùng nhãn và ưu tiên màu lỗi."""
     annotations = []
-    for items, category, quote_field in ((concerns, "ai-suspect", "quote"),
-                                         (levels, "above-level", "quote"),
-                                         (errors, "language-error", "original")):
+    for items, category, quote_field in (
+        (concerns, "ai-suspect", "quote"),
+        (levels, "above-level", "quote"),
+        (errors, "language-error", "original"),
+        (positives, "good-part", "quote"),
+    ):
         for item in items:
             span = evidence_span(text, getattr(item, quote_field), item.occurrence)
             if span:
                 annotations.append((*span, category))
     boundaries = sorted({0, len(text)} | {value for start, end, _ in annotations for value in (start, end)})
+    current_start = current_end = 0
+    current_classes = None
     for start, end in zip(boundaries, boundaries[1:]):
-        classes = frozenset(category for left, right, category in annotations if left < end and start < right)
-        yield text[start:end], classes
+        raw_classes = {category for left, right, category in annotations if left < end and start < right}
+        if raw_classes & {"language-error", "above-level", "ai-suspect"}:
+            raw_classes.discard("good-part")
+        classes = frozenset(raw_classes)
+        if current_classes is not None and classes == current_classes:
+            current_end = end
+        else:
+            if current_classes is not None:
+                yield text[current_start:current_end], current_classes
+            current_start, current_end, current_classes = start, end, classes
+    if current_classes is not None:
+        yield text[current_start:current_end], current_classes
 
 
-def highlight_review(text, concerns=(), errors=(), levels=()):
+def highlight_review(text, concerns=(), errors=(), levels=(), positives=()):
     pieces = []
-    for part, categories in review_parts(text, concerns, errors, levels):
+    for part, categories in review_parts(text, concerns, errors, levels, positives):
         classes = " ".join(sorted(categories))
         pieces.append(f'<mark class="{classes}">{escape(part)}</mark>' if classes else escape(part))
     return "".join(pieces)

@@ -4,11 +4,13 @@ from pathlib import Path
 from unittest.mock import patch
 from zipfile import ZipFile
 
+from docx import Document
+from docx.enum.text import WD_COLOR_INDEX
 from streamlit.testing.v1 import AppTest
 from pydantic import ValidationError
 
 from gemini_service import TutorServiceError
-from models import AuthorshipConcern, TaskRelevance, WritingError, WritingReview
+from models import AuthorshipConcern, StrengthHighlight, TaskRelevance, WritingError, WritingReview
 from exporter import export_session
 from workflow import ResponseContractError, Stage, WRITING_TYPES, is_final_request, submission_text
 from test_workflow import PARAGRAPH, SENTENCES, feedback
@@ -221,7 +223,7 @@ class AppTests(unittest.TestCase):
     def test_reset_and_topic_change_start_new_session_and_reuse_server_key(self):
         app = self.open_app()
         old_id = app.session_state.lesson.id
-        app.selectbox[1].set_value("food").run()
+        app.selectbox("selected_topic_group").set_value("food").run()
         self.assertFalse(app.exception)
         self.assertEqual(app.session_state.lesson.topic_id, "food")
         self.assertNotEqual(app.session_state.lesson.id, old_id)
@@ -241,6 +243,128 @@ class AppTests(unittest.TestCase):
             app.chat_input[0].set_value(SENTENCES[0]).run()
         self.assertFalse(app.exception)
         self.assertEqual(provider.call_args.args[2], "server-only-test-secret")
+
+    def test_green_red_orange_yellow_highlights_render_in_ui_and_docx(self):
+        app = self.open_app()
+        ai_sentence = "AI 언어 모델로서 저는 한국어를 공부하는 학생을 도와줄 수 있어요."
+        source = ai_sentence + " 저는 학생 이에요. 비가 오더라도 김밥을 좋아해요."
+        corrected = source.replace("학생 이에요", "학생이에요").replace("비가 오더라도 ", "비가 와요. 그래도 ")
+        response = feedback(
+            corrected,
+            source=source,
+            final=True,
+            authorship_concerns=[AuthorshipConcern(
+                quote=ai_sentence, basis="Dấu vết công cụ AI",
+                evidence="AI 언어 모델로서", reason="Dấu vết công cụ cần trao đổi thêm.",
+            )],
+            errors=[WritingError(
+                category="Giãn chữ", original="학생 이에요",
+                correction="학생이에요", explanation="Viết liền.",
+            )],
+            positive_highlights=[StrengthHighlight(
+                quote="김밥을 좋아해요.", reason="Dùng đúng tiểu từ 을 và chia đuôi câu.",
+            )],
+        )
+        with patch("gemini_service.get_tutor_response", return_value=response):
+            app.chat_input[0].set_value("Chấm bài:\n" + source).run()
+        self.assertFalse(app.exception)
+        html = "\n".join(item.value for item in app.markdown)
+        self.assertIn('<mark class="good-part">김밥을 좋아해요.</mark>', html)
+        self.assertIn('<mark class="language-error">학생 이에요</mark>', html)
+        self.assertIn('<mark class="above-level">더라도</mark>', html)
+        self.assertIn(f'<mark class="ai-suspect">{ai_sentence}</mark>', html)
+        captions = "\n".join(item.value for item in app.caption)
+        self.assertIn("Xanh: phần làm tốt", captions)
+
+        doc = Document(BytesIO(export_session(app.session_state.lesson)))
+        xml = doc.element.xml
+        self.assertIn('w:fill="D7F3E3"', xml)
+        self.assertIn('w:fill="FFE0E0"', xml)
+        self.assertIn('w:fill="FFE2BD"', xml)
+        self.assertIn('w:val="clear"', xml)
+        yellow_runs = [run.text for p in doc.paragraphs for run in p.runs
+                       if run.font.highlight_color == WD_COLOR_INDEX.YELLOW]
+        self.assertEqual(yellow_runs, [ai_sentence])
+        doc_text = "\n".join(p.text for p in doc.paragraphs)
+        self.assertIn("xanh: phần làm tốt", doc_text)
+        self.assertIn("Phần làm tốt cần ghi nhận", doc_text)
+
+    def test_multi_turn_pre_grading_retains_turn_one_red_and_green_highlights(self):
+        app = self.open_app()
+        first_res = feedback(
+            "저는 학생이에요. 김밥을 좋아해요.",
+            errors=[WritingError(category="Giãn chữ", original="학생 이에요", correction="학생이에요", explanation="Viết liền.")],
+            positive_highlights=[StrengthHighlight(quote="김밥을 좋아해요.", reason="Đúng tiểu từ và đuôi câu.")],
+        )
+        second_res = feedback(
+            "동생도 학생이에요. 매일 운동해요.",
+            errors=[WritingError(category="Giãn chữ", original="학생 이에요", correction="학생이에요", explanation="Viết liền.")],
+            positive_highlights=[StrengthHighlight(quote="매일 운동해요.", reason="Diễn đạt tự nhiên.")],
+        )
+        with patch("gemini_service.get_tutor_response", side_effect=[first_res, second_res]):
+            app.chat_input[0].set_value("저는 학생 이에요. 김밥을 좋아해요.").run()
+            app.chat_input[0].set_value("동생도 학생 이에요. 매일 운동해요.").run()
+        self.assertFalse(app.exception)
+        self.assertEqual(len(app.metric), 0)
+        original_review_html = next(item.value for item in app.markdown if '<div class="draft-text">' in item.value and "<mark" in item.value)
+        self.assertEqual(original_review_html.count('<mark class="language-error">학생 이에요</mark>'), 2)
+        self.assertIn('<mark class="good-part">김밥을 좋아해요.</mark>', original_review_html)
+        self.assertIn('<mark class="good-part">매일 운동해요.</mark>', original_review_html)
+
+    def test_prefixed_submission_and_empty_grading_chat_rendering(self):
+        app = self.open_app()
+        ai_sentence = "AI 언어 모델로서 저는 한국어를 공부하는 학생을 도와줄 수 있어요."
+        source = f"{ai_sentence} 저는 학생 이에요. 김밥을 좋아해요."
+        corrected = source.replace("학생 이에요", "학생이에요")
+        concern = AuthorshipConcern(
+            quote=ai_sentence, basis="Dấu vết công cụ AI",
+            evidence="AI 언어 모델로서", reason="Dấu vết công cụ cần trao đổi thêm.",
+        )
+        error = WritingError(category="Giãn chữ", original="학생 이에요", correction="학생이에요", explanation="Viết liền.")
+        positive = StrengthHighlight(quote="김밥을 좋아해요.", reason="Đúng tiểu từ và đuôi câu.")
+        first_res = feedback(corrected, errors=[error], authorship_concerns=[concern], positive_highlights=[positive])
+        final_res = feedback(corrected, source=source, final=True, errors=[error], authorship_concerns=[concern], positive_highlights=[positive])
+        with patch("gemini_service.get_tutor_response", side_effect=[first_res, final_res]):
+            app.chat_input[0].set_value("Bản mới:\n" + source).run()
+            app.chat_input[0].set_value("chấm bài").run()
+        self.assertFalse(app.exception)
+        prefixed_user_html = "\n".join(item.value for item in app.chat_message[1].markdown)
+        self.assertIn('<div class="chat-review-text">Bản mới:\n', prefixed_user_html)
+        self.assertIn(f'<mark class="ai-suspect">{ai_sentence}</mark>', prefixed_user_html)
+        self.assertIn('<mark class="language-error">학생 이에요</mark>', prefixed_user_html)
+        self.assertIn('<mark class="good-part">김밥을 좋아해요.</mark>', prefixed_user_html)
+
+        grading_user_html = "\n".join(item.value for item in app.chat_message[3].markdown)
+        self.assertIn("chấm bài", grading_user_html)
+        self.assertNotIn("draft-text", grading_user_html)
+        self.assertNotIn("chat-review-text", grading_user_html)
+
+    def test_off_topic_final_grading_preserves_prior_draft_in_exported_docx(self):
+        app = self.open_app()
+        first_res = feedback(
+            "저는 학생이에요. 김밥을 좋아해요.",
+            errors=[WritingError(category="Giãn chữ", original="학생 이에요", correction="학생이에요", explanation="Viết liền.")],
+            positive_highlights=[StrengthHighlight(quote="김밥을 좋아해요.", reason="Đúng tiểu từ và đuôi câu.")],
+        )
+        off_topic_res = feedback(
+            "", accepted=False,
+            task_relevance=TaskRelevance(on_topic=False, reason="Đề giới thiệu bản thân, bài đang chỉ hướng dẫn nấu ăn."),
+            strengths=[], vocab_expansion=[], synonyms_antonyms=[],
+        )
+        with patch("gemini_service.get_tutor_response", side_effect=[first_res, off_topic_res]):
+            app.chat_input[0].set_value("저는 학생 이에요. 김밥을 좋아해요.").run()
+            app.chat_input[0].set_value("Chấm bài:\n김밥을 만들어요.").run()
+        self.assertFalse(app.exception)
+        self.assertTrue(any("Dừng chấm" in item.value for item in app.warning))
+        doc = Document(BytesIO(export_session(app.session_state.lesson)))
+        text = "\n".join(p.text for p in doc.paragraphs)
+        self.assertIn("Bản nháp trước đó", text)
+        self.assertIn("저는 학생 이에요. 김밥을 좋아해요.", text)
+        self.assertIn("저는 학생이에요. 김밥을 좋아해요.", text)
+        self.assertIn("김밥을 만들어요.", text)
+        self.assertNotIn("Tổng điểm", text)
+        self.assertIn('w:fill="FFE0E0"', doc.element.xml)
+        self.assertIn('w:fill="D7F3E3"', doc.element.xml)
 
 
 if __name__ == "__main__":

@@ -1,3 +1,4 @@
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -77,6 +78,27 @@ class ServerSettingsTests(unittest.TestCase):
     def test_custom_model_selection_is_preserved_and_model_prefix_is_supported(self):
         self.assertEqual(resolve_model_name(" models/gemini-3.5-flash-lite "), "gemini-3.5-flash-lite")
         self.assertEqual(resolve_model_name("custom-model"), "custom-model")
+
+    def test_dotenv_google_api_key_beats_environment_and_cloud_gemini_api_key(self):
+        with patch("settings.dotenv_values", return_value={"GOOGLE_API_KEY": "dotenv-google-secret"}), \
+             patch.dict("os.environ", {"GEMINI_API_KEY": "env-gemini-secret"}):
+            settings = load_server_settings(self.env_file, {"GEMINI_API_KEY": "cloud-gemini-secret"})
+        self.assertEqual(settings.api_key, "dotenv-google-secret")
+
+    def test_resolve_model_name_handles_empty_and_case_insensitive_models_prefix(self):
+        self.assertEqual(resolve_model_name("models/ "), DEFAULT_MODEL)
+        self.assertEqual(resolve_model_name("MODELS/"), DEFAULT_MODEL)
+        self.assertEqual(resolve_model_name("Models/gemini-2.5-flash"), DEFAULT_MODEL)
+        self.assertEqual(resolve_model_name("MODELS/GEMINI-3.8-FLASH"), DEFAULT_MODEL)
+        self.assertEqual(resolve_model_name("Models/custom-model"), "custom-model")
+
+    def test_dotenv_with_utf8_bom_loads_keys_and_model(self):
+        with tempfile.TemporaryDirectory() as directory:
+            env_path = Path(directory) / ".env"
+            env_path.write_text("\ufeffGEMINI_API_KEY=bom-secret\nGEMINI_MODEL=Models/gemini-2.5-flash\n", encoding="utf-8")
+            settings = load_server_settings(env_path)
+        self.assertEqual(settings.api_key, "bom-secret")
+        self.assertEqual(settings.model, DEFAULT_MODEL)
 
 
 if __name__ == "__main__":
