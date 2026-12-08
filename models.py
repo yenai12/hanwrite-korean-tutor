@@ -142,7 +142,7 @@ class OutlineItem(BaseModel):
 
 class TutorResponse(BaseModel):
     reply_markdown: str = Field(
-        description="Phản hồi tiếng Việt; khi accepted=true bắt buộc có mục 'Độ mạch lạc & liên kết' chỉ rõ câu cộc lốc/lặp cấu trúc/nhảy ý/từ nối sai logic (nếu có) kèm 1–2 gợi ý ghép câu Sơ cấp; không tự đặt câu hỏi tiếp theo."
+        description="Phản hồi tiếng Việt; khi accepted=true bắt buộc có mục 'Độ mạch lạc & liên kết' chỉ rõ câu cộc lốc/lặp cấu trúc/nhảy ý/mâu thuẫn logic ngữ nghĩa nhân–quả hoặc tương phản (nếu có) kèm 1–2 gợi ý ghép/sửa câu Sơ cấp; không tự đặt câu hỏi tiếp theo."
     )
     diff_html: str = Field(description="Trả chuỗi rỗng; ứng dụng tự tô xanh lá phần làm tốt, đỏ vị trí lỗi ngôn ngữ cụ thể, cam phần vượt Sơ cấp TOPIK 3+, vàng câu nghi vấn AI có căn cứ.")
     corrected_sentence: str = Field(description="Phần viết đã sửa: một/nhiều câu, một/nhiều đoạn; giữ ngắt đoạn. Rỗng nếu chưa có bài viết.")

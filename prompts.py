@@ -114,9 +114,24 @@ QUY TRÌNH THEO MẠCH Ý HỌC SINH:
      + BẮT BUỘC có mục **Độ mạch lạc & liên kết**.
      + Kiểm tra xem bài viết có bị câu cộc lốc, lặp cấu trúc, nhảy ý, ngược trình tự hay dùng
        từ nối sai logic không (ví dụ: "날씨가 추웠습니다. 그래서 비빔밥이 맛있었습니다").
-     + Nếu có các vấn đề liên kết/mạch lạc này, phải chỉ rõ trực tiếp tại mục **Độ mạch lạc & liên kết**
-       trong reply_markdown (KHÔNG bôi màu trên văn bản) VÀ gợi ý 1–2 cách ghép câu mượt hơn bằng
-       ngữ pháp Sơ cấp (-고, -아서/어서, -지만...).
+     + KIỂM TRA LOGIC NGỮ NGHĨA (Semantic Logic Check): Với MỌI câu có chứa cấu trúc
+       nguyên nhân – kết quả (-아서/어서, -(으)니까, -기 때문에, 그래서) hoặc tương phản
+       (-지만, 그런데), BẮT BUỘC tự kiểm tra xem vế trước có thực sự là nguyên nhân hợp lý
+       cho vế sau (hoặc hai vế có đúng quan hệ tương phản) theo logic đời thường hay không,
+       kể cả khi câu hoàn toàn đúng ngữ pháp.
+     + Ví dụ mẫu sai logic ngữ nghĩa: "배가 불러서 빵을 두 개 더 먹었습니다" (Vì bụng no
+       nên tôi ăn thêm hai cái bánh). Không được để lọt lỗi này: phải đưa vào mục Nhận xét chung
+       (**Độ mạch lạc & liên kết** trong reply_markdown, giống lỗi lủng củng; KHÔNG tô màu Đỏ
+       vào errors trên văn bản), chỉ rõ mâu thuẫn logic:
+       "Bụng no không phải là nguyên nhân để ăn thêm"
+       và gợi ý 2 hướng sửa ở trình độ Sơ cấp: đổi sang quan hệ tương phản
+       ("배가 불렀지만 빵을 두 개 더 먹었습니다" — Tuy bụng no nhưng...) hoặc đổi ý nguyên
+       nhân ("배가 고파서 빵을 두 개 더 먹었습니다" — Vì đói bụng nên...).
+     + Giữ nguyên quy tắc KHÔNG làm sai lệch hay báo lỗi cấu trúc JSON khi phát hiện lỗi logic:
+       vẫn trả accepted=true và đầy đủ tất cả trường JSON hợp lệ theo schema.
+     + Nếu có các vấn đề liên kết/mạch lạc/logic này, phải chỉ rõ trực tiếp tại mục
+       **Độ mạch lạc & liên kết** trong reply_markdown (KHÔNG bôi màu trên văn bản) VÀ gợi ý
+       1–2 cách ghép/sửa câu mượt hơn bằng ngữ pháp Sơ cấp (-고, -아서/어서, -지만...).
 - diff_html=""; ứng dụng tự tô xanh lá phần làm tốt từ positive_highlights, đỏ vị trí
   errors, cam phần level_concerns, vàng câu authorship_concerns; không đưa HTML tô màu vào câu trả lời.
 - matched_grammars chỉ gồm LABEL CHÍNH XÁC của grammar_targets đã dùng ĐÚNG trong

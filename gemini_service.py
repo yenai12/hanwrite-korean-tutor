@@ -1,4 +1,4 @@
-"""Dịch vụ AI: ưu tiên Qwen miễn phí trên Groq, dự phòng sang Gemini khi 503/429."""
+"""Dịch vụ AI: ưu tiên DeepSeek Flash, dự phòng sang Groq Qwen và Gemini khi 503/429."""
 
 from copy import deepcopy
 import json
@@ -17,11 +17,14 @@ from models import TutorResponse
 from level_review import known_level_concerns
 from prompts import SYSTEM_PROMPT, build_context
 from settings import (
+    DEFAULT_DEEPSEEK_MODEL,
     DEFAULT_GEMINI_THINKING_LEVEL,
     DEFAULT_MODEL,
     DEFAULT_QWEN_MODEL,
+    DEEPSEEK_PRIORITY_CHAIN,
     MODEL_PRIORITY_CHAIN,
     QWEN_PRIORITY_CHAIN,
+    resolve_deepseek_model_name,
     resolve_model_name,
     resolve_qwen_model_name,
     resolve_thinking_level,
@@ -29,6 +32,7 @@ from settings import (
 from workflow import LearningSession, ResponseContractError, validate_response
 
 LOGGER = logging.getLogger(__name__)
+DEEPSEEK_CHAT_URL = "https://api.deepseek.com/chat/completions"
 GROQ_CHAT_URL = "https://api.groq.com/openai/v1/chat/completions"
 TRANSIENT_RETRY_CODES = frozenset({500, 502, 504})
 FAILOVER_STATUS_CODES = frozenset({503, 429})
@@ -79,15 +83,67 @@ def _openai_strict_schema(schema: dict) -> dict:
     return _normalize_strict_node(deepcopy(schema))
 
 
+def _response_error_message(response: httpx.Response) -> str:
+    try:
+        payload = response.json()
+        return str(payload.get("error", {}).get("message", "")).lower()
+    except Exception:
+        return ""
+
+
 def _is_schema_rejection(response: httpx.Response) -> bool:
     if response.status_code != 400:
         return False
-    try:
-        payload = response.json()
-        message = str(payload.get("error", {}).get("message", "")).lower()
-    except Exception:
-        return False
+    message = _response_error_message(response)
     return any(token in message for token in ("json_schema", "response_format", "strict"))
+
+
+def _is_thinking_rejection(response: httpx.Response) -> bool:
+    if response.status_code != 400:
+        return False
+    return "thinking" in _response_error_message(response)
+
+
+def _json_mode_system_prompt(raw_schema: dict) -> str:
+    return (
+        SYSTEM_PROMPT
+        + "\n\nYÊU CẦU JSON: Chỉ trả về MỘT đối tượng JSON hợp lệ (valid json object) đúng JSON_SCHEMA:\n"
+        + json.dumps(raw_schema, ensure_ascii=False)
+    )
+
+
+def _parse_chat_completion(response: httpx.Response) -> str:
+    if response.status_code != 200:
+        raise _ProviderHTTPError(response.status_code)
+    data = response.json()
+    choices = data.get("choices") or []
+    message = choices[0].get("message", {}) if choices else {}
+    return _clean_json_text(message.get("content") or "")
+
+
+def _call_deepseek_model(http_client: httpx.Client, api_key: str, model_name: str, contents: str) -> str:
+    headers = {
+        "Authorization": f"Bearer {api_key.strip()}",
+        "Content-Type": "application/json",
+    }
+    raw_schema = TutorResponse.model_json_schema()
+    base_payload = {
+        "model": model_name,
+        "messages": [
+            {"role": "system", "content": _json_mode_system_prompt(raw_schema)},
+            {"role": "user", "content": contents},
+        ],
+        "max_tokens": 16384,
+        "response_format": {"type": "json_object"},
+    }
+    response = http_client.post(
+        DEEPSEEK_CHAT_URL,
+        headers=headers,
+        json={**base_payload, "thinking": {"type": "disabled"}},
+    )
+    if _is_thinking_rejection(response):
+        response = http_client.post(DEEPSEEK_CHAT_URL, headers=headers, json=base_payload)
+    return _parse_chat_completion(response)
 
 
 def _call_groq_model(http_client: httpx.Client, api_key: str, model_name: str, contents: str) -> str:
@@ -117,22 +173,14 @@ def _call_groq_model(http_client: httpx.Client, api_key: str, model_name: str, c
         fallback_payload = {
             "model": model_name,
             "messages": [
-                {
-                    "role": "system",
-                    "content": SYSTEM_PROMPT + "\n\nJSON_SCHEMA:\n" + json.dumps(raw_schema, ensure_ascii=False),
-                },
+                {"role": "system", "content": _json_mode_system_prompt(raw_schema)},
                 {"role": "user", "content": contents},
             ],
             "max_completion_tokens": 8192,
             "response_format": {"type": "json_object"},
         }
         response = http_client.post(GROQ_CHAT_URL, headers=headers, json=fallback_payload)
-    if response.status_code != 200:
-        raise _ProviderHTTPError(response.status_code)
-    data = response.json()
-    choices = data.get("choices") or []
-    message = choices[0].get("message", {}) if choices else {}
-    return _clean_json_text(message.get("content") or "")
+    return _parse_chat_completion(response)
 
 
 def _call_with_retry(fn):
@@ -156,8 +204,16 @@ def _build_candidates(
     gemini_model: str,
     groq_key: str,
     groq_model: str,
+    deepseek_key: str = "",
+    deepseek_model: str = DEFAULT_DEEPSEEK_MODEL,
 ) -> list[tuple[str, str]]:
     candidates: list[tuple[str, str]] = []
+    if deepseek_key:
+        primary_deepseek = resolve_deepseek_model_name(deepseek_model)
+        candidates.append(("deepseek", primary_deepseek))
+        for candidate in DEEPSEEK_PRIORITY_CHAIN:
+            if candidate != primary_deepseek:
+                candidates.append(("deepseek", candidate))
     if groq_key:
         primary_qwen = resolve_qwen_model_name(groq_model)
         candidates.append(("groq", primary_qwen))
@@ -209,6 +265,7 @@ def _execute_candidates(
     contents: str,
     gemini_key: str,
     groq_key: str,
+    deepseek_key: str = "",
     thinking_level: str = DEFAULT_GEMINI_THINKING_LEVEL,
 ) -> str:
     """Chạy lần lượt các model ưu tiên; đẩy ngay sang model kế tiếp khi gặp 503/429."""
@@ -217,6 +274,10 @@ def _execute_candidates(
     try:
         for index, (provider, model_name) in enumerate(candidates):
             try:
+                if provider == "deepseek":
+                    return _call_with_retry(
+                        lambda m=model_name: _call_deepseek_model(http_client, deepseek_key, m, contents)
+                    )
                 if provider == "groq":
                     return _call_with_retry(
                         lambda m=model_name: _call_groq_model(http_client, groq_key, m, contents)
@@ -253,7 +314,7 @@ def _execute_candidates(
                         )
                     )
                     return result.text or ""
-                if code in FAILOVER_STATUS_CODES or (code == 404 and (provider == "groq" or index > 0)):
+                if code in FAILOVER_STATUS_CODES or (code == 404 and (provider in {"deepseek", "groq"} or index > 0)):
                     if code in FAILOVER_STATUS_CODES:
                         last_failover_code = code
                     if index + 1 < len(candidates):
@@ -308,26 +369,31 @@ def get_tutor_response(
     api_key: str,
     model: str,
     *,
+    deepseek_api_key: str = "",
+    deepseek_model: str = DEFAULT_DEEPSEEK_MODEL,
     groq_api_key: str = "",
     groq_model: str = DEFAULT_QWEN_MODEL,
     thinking_level: str = DEFAULT_GEMINI_THINKING_LEVEL,
 ) -> TutorResponse:
     clean_gemini_key = api_key.strip()
     clean_groq_key = groq_api_key.strip()
-    if not clean_groq_key and not clean_gemini_key:
+    clean_deepseek_key = deepseek_api_key.strip()
+    if not clean_deepseek_key and not clean_groq_key and not clean_gemini_key:
         raise TutorServiceError("Gia sư chưa sẵn sàng. Vui lòng thử lại sau.")
-    if not clean_groq_key and not model.strip():
+    if not clean_deepseek_key and not clean_groq_key and not model.strip():
         raise TutorServiceError("Gia sư chưa sẵn sàng. Vui lòng thử lại sau.")
     candidates = _build_candidates(
         gemini_key=clean_gemini_key,
         gemini_model=model,
         groq_key=clean_groq_key,
         groq_model=groq_model,
+        deepseek_key=clean_deepseek_key,
+        deepseek_model=deepseek_model,
     )
     if not candidates:
         raise TutorServiceError("Gia sư chưa sẵn sàng. Vui lòng thử lại sau.")
     try:
-        # Tường minh chọn HTTPX để dùng chung pool và bắt lỗi mạng nhất quán cả Groq và Gemini.
+        # Tường minh chọn HTTPX để dùng chung pool và bắt lỗi mạng nhất quán cho DeepSeek, Groq và Gemini.
         with httpx.Client(timeout=45) as http_client:
             contents = build_context(session, text)
             raw_text = _execute_candidates(
@@ -336,6 +402,7 @@ def get_tutor_response(
                 contents=contents,
                 gemini_key=clean_gemini_key,
                 groq_key=clean_groq_key,
+                deepseek_key=clean_deepseek_key,
                 thinking_level=thinking_level,
             )
         if not raw_text or not raw_text.strip():

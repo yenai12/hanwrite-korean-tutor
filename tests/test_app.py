@@ -18,7 +18,17 @@ from test_workflow import PARAGRAPH, SENTENCES, feedback
 
 class AppTests(unittest.TestCase):
     def setUp(self):
-        self.environment = patch.dict("os.environ", {"GEMINI_API_KEY": "server-only-test-secret", "GOOGLE_API_KEY": "", "GROQ_API_KEY": ""})
+        self.environment = patch.dict(
+            "os.environ",
+            {
+                "DEEPSEEK_API_KEY": "",
+                "DEEPSEEK_MODEL": "",
+                "GEMINI_API_KEY": "server-only-test-secret",
+                "GOOGLE_API_KEY": "",
+                "GROQ_API_KEY": "",
+                "GROQ_MODEL": "",
+            },
+        )
         self.environment.start()
         self.addCleanup(self.environment.stop)
         self.local_config = patch("settings.dotenv_values", return_value={})
@@ -417,6 +427,47 @@ class AppTests(unittest.TestCase):
         doc = Document(BytesIO(export_session(app.session_state.lesson)))
         self.assertIn('w:fill="FFE0E0"', doc.element.xml)
         self.assertNotIn('w:fill="D7F3E3"', doc.element.xml)
+
+    def test_deepseek_key_alone_unlocks_chat_and_stays_hidden_from_ui_and_state(self):
+        deepseek_secret = "deepseek-only-owner-secret"
+        source = "배가 불러서 빵을 두 개 더 먹었습니다."
+        semantic_reply = feedback(
+            "배가 불렀지만 빵을 두 개 더 먹었습니다.",
+            source=source,
+            errors=[],
+            positive_highlights=[],
+            strengths=[],
+            reply_markdown=(
+                "**Độ mạch lạc & liên kết**: Bụng no không phải là nguyên nhân để ăn thêm bánh.\n"
+                "- Đổi sang quan hệ tương phản: `배가 불렀지만 빵을 두 개 더 먹었습니다.`\n"
+                "- Hoặc đổi ý nguyên nhân: `배가 고파서 빵을 두 개 더 먹었습니다.`"
+            ),
+        )
+        with patch.dict(
+            "os.environ",
+            {
+                "DEEPSEEK_API_KEY": deepseek_secret,
+                "DEEPSEEK_MODEL": "deepseek-flash",
+                "GEMINI_API_KEY": "",
+                "GOOGLE_API_KEY": "",
+                "GROQ_API_KEY": "",
+            },
+        ):
+            app = self.open_app()
+            app.session_state["deepseek_api_key"] = "visitor-deepseek-key"
+            app.run()
+            self.assertFalse(app.chat_input[0].disabled)
+            self.assertNotIn("deepseek_api_key", app.session_state)
+            visible_text = "\n".join(str(item.value) for group in (app.markdown, app.caption, app.info) for item in group)
+            self.assertNotIn(deepseek_secret, visible_text)
+            with patch("gemini_service.get_tutor_response", return_value=semantic_reply) as provider:
+                app.chat_input[0].set_value(source).run()
+        self.assertFalse(app.exception)
+        self.assertEqual(provider.call_args.kwargs["deepseek_api_key"], deepseek_secret)
+        self.assertEqual(provider.call_args.kwargs["deepseek_model"], "deepseek-flash")
+        html = "\n".join(item.value for item in app.markdown)
+        self.assertIn("Bụng no không phải là nguyên nhân để ăn thêm bánh", html)
+        self.assertNotIn('<mark class="language-error">', html)
 
 
 if __name__ == "__main__":

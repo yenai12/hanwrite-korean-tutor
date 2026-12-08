@@ -7,7 +7,14 @@ import httpx
 
 from gemini_service import TutorServiceError, get_tutor_response
 from models import VocabItem
-from settings import DEFAULT_MODEL, DEFAULT_QWEN_MODEL, MODEL_PRIORITY_CHAIN, QWEN_PRIORITY_CHAIN
+from settings import (
+    DEFAULT_DEEPSEEK_MODEL,
+    DEFAULT_GEMINI_THINKING_LEVEL,
+    DEFAULT_MODEL,
+    DEFAULT_QWEN_MODEL,
+    MODEL_PRIORITY_CHAIN,
+    QWEN_PRIORITY_CHAIN,
+)
 from topics import LEVELS
 from workflow import LearningSession
 
@@ -32,6 +39,8 @@ class GeminiServiceTests(unittest.TestCase):
         model=DEFAULT_MODEL,
         *,
         api_key="not-a-real-key",
+        deepseek_api_key="",
+        deepseek_model=DEFAULT_DEEPSEEK_MODEL,
         groq_api_key="",
         groq_model=DEFAULT_QWEN_MODEL,
     ):
@@ -43,6 +52,8 @@ class GeminiServiceTests(unittest.TestCase):
                 SENTENCES[0],
                 api_key,
                 model,
+                deepseek_api_key=deepseek_api_key,
+                deepseek_model=deepseek_model,
                 groq_api_key=groq_api_key,
                 groq_model=groq_model,
             )
@@ -507,6 +518,12 @@ class GeminiServiceTests(unittest.TestCase):
             "TÁCH BIỆT TUYỆT ĐỐI MÀU ĐỎ VÀ MÀU CAM",
             "TÁCH RÕ PHẠM VI BÔI MÀU TRÊN VĂN BẢN VÀ PHẦN NHẬN XÉT CHUNG",
             "Độ mạch lạc & liên kết",
+            "KIỂM TRA LOGIC NGỮ NGHĨA",
+            "배가 불러서 빵을 두 개 더 먹었습니다",
+            "Bụng no không phải là nguyên nhân để ăn thêm",
+            "배가 불렀지만",
+            "배가 고파서",
+            "KHÔNG làm sai lệch hay báo lỗi cấu trúc JSON",
             "좋아해서 자주 먹습니다",
             "날씨가 추웠습니다. 그래서 비빔밥이 맛있었습니다",
             "-(으)ㄹ 만하다",
@@ -521,6 +538,112 @@ class GeminiServiceTests(unittest.TestCase):
             self.assertIn(keyword, sys_text)
         user_text = json.dumps(captured["body"]["contents"], ensure_ascii=False)
         self.assertIn("자주, 항상, 보통, 가끔, 아주, 정말, 조금", user_text)
+
+    def test_deepseek_flash_is_primary_with_json_object_and_no_thinking(self):
+        seen = []
+        logic_source = "배가 불러서 빵을 두 개 더 먹었습니다."
+        logic_reply = feedback(
+            "배가 불렀지만 빵을 두 개 더 먹었습니다.",
+            source=logic_source,
+            errors=[],
+            positive_highlights=[],
+            strengths=[],
+            reply_markdown=(
+                "**Độ mạch lạc & liên kết**: Bụng no không phải là nguyên nhân để ăn thêm.\n"
+                "- Đổi sang tương phản: `배가 불렀지만 빵을 두 개 더 먹었습니다.`\n"
+                "- Hoặc đổi ý nguyên nhân: `배가 고파서 빵을 두 개 더 먹었습니다.`"
+            ),
+        )
+
+        def handler(request):
+            seen.append(request)
+            self.assertEqual(str(request.url), "https://api.deepseek.com/chat/completions")
+            self.assertEqual(request.headers["authorization"], "Bearer ds-secret")
+            body = json.loads(request.content)
+            self.assertEqual(body["model"], "deepseek-flash")
+            self.assertEqual(body["max_tokens"], 16384)
+            self.assertEqual(body["response_format"], {"type": "json_object"})
+            self.assertEqual(body["thinking"], {"type": "disabled"})
+            sys_msg = body["messages"][0]["content"]
+            self.assertIn("JSON_SCHEMA:", sys_msg)
+            self.assertIn("KIỂM TRA LOGIC NGỮ NGHĨA", sys_msg)
+            return httpx.Response(200, json={"choices": [{"message": {"content": logic_reply.model_dump_json()}}]})
+
+        actual = self.call_with_transport(
+            handler,
+            api_key="gemini-backup",
+            groq_api_key="groq-backup",
+            deepseek_api_key="ds-secret",
+            deepseek_model="deepseek-v4.1-flash",
+        )
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(actual.errors, [])
+        self.assertIn("Bụng no không phải là nguyên nhân để ăn thêm", actual.reply_markdown)
+        self.retry_sleep.assert_not_called()
+
+    def test_deepseek_thinking_400_retries_without_thinking_and_503_429_fail_over(self):
+        thinking_calls = []
+
+        def thinking_fallback_handler(request):
+            body = json.loads(request.content)
+            thinking_calls.append("thinking" in body)
+            if len(thinking_calls) == 1:
+                return httpx.Response(400, json={"error": {"message": "Unknown parameter: thinking"}})
+            return httpx.Response(200, json={"choices": [{"message": {"content": feedback().model_dump_json()}}]})
+
+        actual = self.call_with_transport(thinking_fallback_handler, api_key="", deepseek_api_key="ds-secret")
+        self.assertEqual(actual.corrected_sentence, SENTENCES[0])
+        self.assertEqual(thinking_calls, [True, False])
+
+        for first_status in (503, 429):
+            with self.subTest(first_status=first_status):
+                route = []
+
+                def failover_handler(request):
+                    url = str(request.url)
+                    if "deepseek.com" in url:
+                        route.append(("deepseek", json.loads(request.content)["model"]))
+                        return httpx.Response(first_status, json={"error": {"message": "busy"}})
+                    if "groq.com" in url:
+                        route.append(("groq", json.loads(request.content)["model"]))
+                        return httpx.Response(first_status, json={"error": {"message": "busy"}})
+                    for model_name in MODEL_PRIORITY_CHAIN:
+                        if model_name in request.url.path:
+                            route.append(("gemini", model_name))
+                            return httpx.Response(200, json={"candidates": [{
+                                "content": {"role": "model", "parts": [{"text": feedback().model_dump_json()}]},
+                                "finishReason": "STOP",
+                            }]})
+                    raise AssertionError("Unexpected URL")
+
+                failed_over = self.call_with_transport(
+                    failover_handler,
+                    deepseek_api_key="ds-secret",
+                    groq_api_key="groq-secret",
+                    api_key="gemini-secret",
+                )
+                self.assertEqual(failed_over.corrected_sentence, SENTENCES[0])
+                self.assertEqual(
+                    route,
+                    [
+                        ("deepseek", "deepseek-flash"),
+                        ("groq", "qwen/qwen3.8-27b"),
+                        ("groq", "qwen/qwen3-32b"),
+                        ("gemini", "gemini-4-hydrogen"),
+                    ],
+                )
+                self.retry_sleep.assert_not_called()
+
+        def ds_only_429(request):
+            return httpx.Response(429, json={"error": {"message": "ds-secret exhausted " + SENTENCES[0]}})
+
+        with self.assertLogs("gemini_service", level="WARNING") as logs:
+            with self.assertRaises(TutorServiceError) as raised:
+                self.call_with_transport(ds_only_429, api_key="", deepseek_api_key="ds-secret")
+        self.assertIn("G429", str(raised.exception))
+        for output in (str(raised.exception), "\n".join(logs.output)):
+            self.assertNotIn("ds-secret", output)
+            self.assertNotIn(SENTENCES[0], output)
 
 
 if __name__ == "__main__":

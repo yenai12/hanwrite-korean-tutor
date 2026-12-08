@@ -8,6 +8,17 @@ from typing import Any
 
 from dotenv import dotenv_values
 
+DEFAULT_DEEPSEEK_MODEL = "deepseek-flash"
+DEEPSEEK_PRIORITY_CHAIN = (
+    DEFAULT_DEEPSEEK_MODEL,
+)
+DEEPSEEK_MODEL_ALIASES = {
+    "deepseek-v4.1-flash": DEFAULT_DEEPSEEK_MODEL,
+    "deepseek/deepseek-flash": DEFAULT_DEEPSEEK_MODEL,
+    "deepseek/deepseek-v4.1-flash": DEFAULT_DEEPSEEK_MODEL,
+    "deepseek flash": DEFAULT_DEEPSEEK_MODEL,
+}
+
 DEFAULT_QWEN_MODEL = "qwen/qwen3.8-27b"
 QWEN_PRIORITY_CHAIN = (
     DEFAULT_QWEN_MODEL,
@@ -31,6 +42,11 @@ MODEL_MIGRATIONS = {
     "gemini-4-hydrogen-low": DEFAULT_MODEL,
     "gemini-4.0-hydrogen-low": DEFAULT_MODEL,
 }
+
+
+def resolve_deepseek_model_name(value: str) -> str:
+    name = value.strip()
+    return DEEPSEEK_MODEL_ALIASES.get(name.lower(), name) or DEFAULT_DEEPSEEK_MODEL
 
 
 def resolve_qwen_model_name(value: str) -> str:
@@ -57,10 +73,12 @@ class ServerSettings:
     thinking_level: str = DEFAULT_GEMINI_THINKING_LEVEL
     groq_api_key: str = field(default="", repr=False)
     groq_model: str = DEFAULT_QWEN_MODEL
+    deepseek_api_key: str = field(default="", repr=False)
+    deepseek_model: str = DEFAULT_DEEPSEEK_MODEL
 
     @property
     def has_api_key(self) -> bool:
-        return bool(self.groq_api_key.strip() or self.api_key.strip())
+        return bool(self.deepseek_api_key.strip() or self.groq_api_key.strip() or self.api_key.strip())
 
 
 def load_server_settings(env_file: Path, cloud_secrets: Mapping[str, Any] | None = None) -> ServerSettings:
@@ -101,4 +119,6 @@ def load_server_settings(env_file: Path, cloud_secrets: Mapping[str, Any] | None
         thinking_level=resolve_thinking_level(setting("GEMINI_THINKING_LEVEL")),
         groq_api_key=setting("GROQ_API_KEY"),
         groq_model=resolve_qwen_model_name(setting("GROQ_MODEL")),
+        deepseek_api_key=setting("DEEPSEEK_API_KEY"),
+        deepseek_model=resolve_deepseek_model_name(setting("DEEPSEEK_MODEL")),
     )

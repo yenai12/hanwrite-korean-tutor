@@ -4,7 +4,7 @@
 
 ## Cài đặt và chạy
 
-Cần **Python 3.11 trở lên** và khóa API từ [Groq Console](https://console.groq.com/keys) (`GROQ_API_KEY`, gói miễn phí cho dòng Qwen) và/hoặc [Google AI Studio](https://aistudio.google.com/apikey) (`GEMINI_API_KEY` để dự phòng).
+Cần **Python 3.11 trở lên** và khóa API từ [DeepSeek Platform](https://platform.deepseek.com/api_keys) (`DEEPSEEK_API_KEY` để chạy **`deepseek-flash`**), tùy chọn thêm [Groq Console](https://console.groq.com/keys) (`GROQ_API_KEY`) và/hoặc [Google AI Studio](https://aistudio.google.com/apikey) (`GEMINI_API_KEY`) làm dự phòng.
 
 ```powershell
 cd D:\tienghan
@@ -13,12 +13,14 @@ python -m venv .venv
 Copy-Item .env.example .env
 ```
 
-Chủ ứng dụng mở `.env`, điền `GROQ_API_KEY` (và tùy chọn `GEMINI_API_KEY` làm dự phòng) **một lần trên máy chủ**. Ứng dụng chỉ dùng khóa máy chủ, không có ô nhập/xem khóa cho học sinh. Thứ tự đọc cấu hình: `.env`, biến môi trường (`GROQ_API_KEY`, `GEMINI_API_KEY`/`GOOGLE_API_KEY`), rồi Streamlit Secrets. Khóa không được lưu trong `session_state`, hội thoại hoặc phiếu Word, không đưa xuống giao diện và không commit lên GitHub.
+Chủ ứng dụng mở `.env`, điền `DEEPSEEK_API_KEY` (và tùy chọn `GROQ_API_KEY` / `GEMINI_API_KEY` làm dự phòng) **một lần trên máy chủ**. Ứng dụng chỉ dùng khóa máy chủ, không có ô nhập/xem khóa cho học sinh. Thứ tự đọc cấu hình: `.env`, biến môi trường (`DEEPSEEK_API_KEY`, `GROQ_API_KEY`, `GEMINI_API_KEY`/`GOOGLE_API_KEY`), rồi Streamlit Secrets. Khóa không được lưu trong `session_state`, hội thoại hoặc phiếu Word, không đưa xuống giao diện và không commit lên GitHub.
 
 Khi dùng Streamlit Cloud, lưu khóa một lần trong **App settings → Secrets**, ví dụ:
 
 ```toml
-GROQ_API_KEY = "DAN_KHOA_GROQ_CUA_BAN_VAO_DAY"
+DEEPSEEK_API_KEY = "DAN_KHOA_DEEPSEEK_CUA_BAN_VAO_DAY"
+DEEPSEEK_MODEL = "deepseek-flash"
+GROQ_API_KEY = "DAN_KHOA_GROQ_DU_PHONG_NEU_CO"
 GROQ_MODEL = "qwen/qwen3.8-27b"
 GEMINI_API_KEY = "DAN_KHOA_GEMINI_DU_PHONG_NEU_CO"
 GEMINI_MODEL = "gemini-4-hydrogen"
@@ -41,7 +43,7 @@ Mở địa chỉ Streamlit in ra, mặc định [localhost:8501](http://localho
 
 Trên macOS/Linux: tạo môi trường bằng `python3 -m venv .venv`, sau đó dùng `.venv/bin/python -m pip install --upgrade -r requirements.txt` và `.venv/bin/python -m streamlit run app.py`.
 
-Khi có `GROQ_API_KEY`, ứng dụng ưu tiên gọi dòng **Qwen miễn phí trên Groq** theo thứ tự **`qwen/qwen3.8-27b` → `qwen/qwen3-32b`** (hỗ trợ JSON Schema `strict: true` / `json_object` qua `httpx`). Nếu gặp lỗi `503`, `429` (hoặc `404`), yêu cầu được đẩy ngay sang model Qwen kế tiếp và sau đó dự phòng sang chuỗi Gemini (**`gemini-4-hydrogen` (`thinking_level: LOW`) → `gemini-3.8-flash` → `gemini-3.5-flash-lite`**) nếu có `GEMINI_API_KEY`. Nếu chỉ cấu hình `GEMINI_API_KEY`, ứng dụng dùng trực tiếp chuỗi Gemini này. Các cấu hình cũ `gemini-2.5-flash`, `gemini-3.5-flash-lite` và `gemini-3.8-flash` (kể cả tiền tố `models/`) tự chuyển sang `gemini-4-hydrogen` cho nhánh Gemini. SDK Gemini sử dụng `from google import genai` (`google-genai 3.7.0`, `streamlit 1.68.0`).
+Khi có `DEEPSEEK_API_KEY`, ứng dụng ưu tiên gọi **`deepseek-flash`** qua API chính thức của DeepSeek (`https://api.deepseek.com/chat/completions`, bật `response_format: json_object` và tắt thinking để trả JSON ổn định, nhanh qua `httpx`). Nếu gặp lỗi `503`, `429` (hoặc `404`), yêu cầu được đẩy ngay sang các nhánh dự phòng đã cấu hình khóa: dòng **Qwen trên Groq (`qwen/qwen3.8-27b` → `qwen/qwen3-32b`)** rồi đến chuỗi **Gemini (`gemini-4-hydrogen` (`thinking_level: LOW`) → `gemini-3.8-flash` → `gemini-3.5-flash-lite`)**. Nếu chỉ cấu hình `GROQ_API_KEY` hoặc `GEMINI_API_KEY`, ứng dụng chạy trực tiếp từ nhánh có khóa đó. Các cấu hình cũ `gemini-2.5-flash`, `gemini-3.5-flash-lite` và `gemini-3.8-flash` (kể cả tiền tố `models/`) tự chuyển sang `gemini-4-hydrogen` cho nhánh Gemini. SDK Gemini sử dụng `from google import genai` (`google-genai 3.7.0`, `streamlit 1.68.0`).
 
 Tham khảo: [Google: Gemini 3.5 Flash-Lite](https://aistudio.google.com/docs/models/gemini-3.5-flash-lite). Yêu cầu API giữ tham số lấy mẫu mặc định, không gửi `temperature`, `top_p`, `top_k` tùy chỉnh; quy tắc sư phạm và JSON Schema vẫn được giữ.
 
@@ -69,7 +71,7 @@ Theo yêu cầu nâng điểm nội dung, mức rất phong phú được đổi
 
 AI phân tích nội dung, tính phù hợp và các lỗi có căn cứ; Python kiểm tra trích dẫn, giới hạn điểm, số ý, tỷ lệ liên từ và tính điểm trừ/tổng bằng số thập phân. Mỗi điểm có nhận xét và chi tiết trừ để giáo viên kiểm tra lại. Đây vẫn là đánh giá của mô hình về ngôn ngữ và nội dung, không bảo đảm mọi nhận định đúng. Điểm thang /100 của phiên cũ được bỏ khi nâng cấp, giữ bài để chấm lại theo rubric mới.
 
-Bài gốc được đánh dấu ngay sau mỗi lượt nhận xét, trước cả khi yêu cầu chấm: **đỏ** cho đúng vị trí lỗi ngôn ngữ, **cam** cho từ/ngữ pháp ngoài phạm vi đang học, **vàng** cho câu nghi vấn AI có căn cứ. Bản đã sửa hiển thị riêng. Khi các dấu lồng nhau, màu lỗi/phạm vi ưu tiên và gạch chân vàng giữ dấu nghi vấn AI. Cùng quy tắc màu được dùng trong Word, luôn giữ nguyên bài gốc và ngắt đoạn.
+Bài gốc được đánh dấu ngay sau mỗi lượt nhận xét, trước cả khi yêu cầu chấm: **đỏ** cho đúng vị trí lỗi ngôn ngữ cụ thể, **xanh lá** cho điểm làm tốt thực sự nổi bật (tối đa 1–2 mục, có thể 0 mục), **cam** cho cấu trúc/từ vựng vượt cấp TOPIK 3+ dùng đúng ngữ pháp, **vàng** cho câu nghi vấn AI có căn cứ. Lỗi lủng củng, lặp cấu trúc và mâu thuẫn logic ngữ nghĩa (ví dụ dùng sai quan hệ nhân–quả thay cho tương phản) được phân tích trực tiếp trong phần Nhận xét chung (`Độ mạch lạc & liên kết`), không tô màu lên văn bản gốc. Bản đã sửa hiển thị riêng. Khi các dấu lồng nhau, màu lỗi/phạm vi ưu tiên và gạch chân vàng giữ dấu nghi vấn AI. Cùng quy tắc màu được dùng trong Word, luôn giữ nguyên bài gốc và ngắt đoạn.
 
 Phần trình độ tách riêng với lỗi đúng/sai: cấu trúc nâng cao nhưng dùng đúng không tự bị trừ điểm. Gia sư phân tích từ vựng và ngữ pháp trong bài gốc, giải thích phạm vi và gợi ý cách diễn đạt đơn giản hơn. Ngữ pháp Sơ cấp 2 chưa học ở buổi đang chọn được ghi rõ là chưa thuộc phạm vi buổi học, không gọi là vượt Sơ cấp nói chung. Bộ đối chiếu có một số mẫu ngữ pháp ngoài phạm vi hỗ trợ và 5 gốc từ đã kiểm tra nguồn: 섭취, 향상, 미각, 영양소, 탄수화물. Phân cấp từ được đối chiếu từ [NIKL, 한국어 교육 어휘 내용 개발 (4단계), phụ lục](https://www.korean.go.kr/common/download.do?c_file_name=5e2f0471-a53f-46f0-a0ab-dde253ac0241_1.pdf&file_path=reportData&o_file_name=%ED%95%9C%EA%B5%AD%EC%96%B4%20%EA%B5%90%EC%9C%A1%20%EC%96%B4%ED%9C%98%20%EB%82%B4%EC%9A%A9%20%EA%B0%9C%EB%B0%9C%284%EB%8B%A8%EA%B3%84%29_%EB%B6%80%EB%A1%9D.pdf). Đây không phải bộ phân loại toàn bộ từ vựng TOPIK; các nhận xét khác được ghi là ước lượng của gia sư AI để đối chiếu giáo trình. Các gợi ý/bài sửa của gia sư vẫn bị kiểm tra để tránh đưa lại phần nâng cao vào ví dụ.
 
@@ -93,7 +95,7 @@ Hướng dẫn chính thức: [Deploy an app](https://docs.streamlit.io/deploy/s
 
 ## Khi gia sư chưa sẵn sàng
 
-Nếu ô chat bị khóa ngay khi mở trang, máy chủ chưa đọc được khóa. Chủ ứng dụng kiểm tra tên `GEMINI_API_KEY` và cú pháp TOML trong **App settings → Secrets**.
+Nếu ô chat bị khóa ngay khi mở trang, máy chủ chưa đọc được khóa. Chủ ứng dụng kiểm tra tên `DEEPSEEK_API_KEY` (hoặc `GROQ_API_KEY` / `GEMINI_API_KEY`) và cú pháp TOML trong **App settings → Secrets**.
 
 Nếu đã gửi được tin nhắn nhưng gặp lỗi, xem mã hỗ trợ trong thông báo:
 
@@ -107,7 +109,7 @@ Nếu đã gửi được tin nhắn nhưng gặp lỗi, xem mã hỗ trợ tron
 | G503 | Dịch vụ AI tạm quá tải hoặc gián đoạn | Ứng dụng đã đẩy ngay sang các mô hình dự phòng; chờ một lúc rồi gửi lại bài, không cần thay khóa chỉ vì mã này |
 | R001 | Dữ liệu nhận xét chưa xử lý được trong ứng dụng | Bản nháp giữ nguyên, nội dung chưa gửi được giữ để sao chép thử lại; chỉ báo mã hỗ trợ |
 
-Khi một mô hình trả về lỗi `503` hoặc `429`, ứng dụng lập tức đẩy yêu cầu sang mô hình ưu tiên kế tiếp trong chuỗi (**Qwen trên Groq: `qwen/qwen3.8-27b` → `qwen/qwen3-32b`**, sau đó nếu có `GEMINI_API_KEY` sẽ chuyển tiếp sang **`gemini-4-hydrogen` (Low) → `gemini-3.8-flash` → `gemini-3.5-flash-lite`**) mà không chờ chậm, giữ nguyên bài viết và JSON Schema. Với lỗi máy chủ tạm thời `500`, `502`, `504`, ứng dụng tự thử lại tối đa hai lần (ba lần gửi), chờ khoảng 1 rồi 2 giây kèm độ lệch ngẫu nhiên nhỏ trên cùng mô hình. Không cập nhật phiên học cho đến khi nhận phản hồi hợp lệ; không thử lại hoặc đổi mô hình khi gặp `400`, `401`, `403`. Nếu tất cả đều lỗi, bản nháp và nội dung chưa gửi được giữ để sao chép gửi lại.
+Khi một mô hình trả về lỗi `503` hoặc `429`, ứng dụng lập tức đẩy yêu cầu sang mô hình ưu tiên kế tiếp trong chuỗi (**DeepSeek Flash: `deepseek-flash`** → **Qwen trên Groq: `qwen/qwen3.8-27b` → `qwen/qwen3-32b`** → **`gemini-4-hydrogen` (Low) → `gemini-3.8-flash` → `gemini-3.5-flash-lite`**) mà không chờ chậm, giữ nguyên bài viết và JSON Schema. Với lỗi máy chủ tạm thời `500`, `502`, `504`, ứng dụng tự thử lại tối đa hai lần (ba lần gửi), chờ khoảng 1 rồi 2 giây kèm độ lệch ngẫu nhiên nhỏ trên cùng mô hình. Không cập nhật phiên học cho đến khi nhận phản hồi hợp lệ; không thử lại hoặc đổi mô hình khi gặp `400`, `401`, `403`. Nếu tất cả đều lỗi, bản nháp và nội dung chưa gửi được giữ để sao chép gửi lại.
 
 Log máy chủ chỉ ghi mã HTTP, số lần thử lại hoặc tên mô hình công khai khi chuyển dự phòng (hoặc thông báo cố định `R001`), không ghi khóa, URL yêu cầu, bài viết hoặc exception thô. Retry mặc định của SDK được tắt để tránh log thông báo lỗi thô; ứng dụng quản lý retry và chuyển mô hình có kiểm soát. Khi cần hỗ trợ, chỉ chia sẻ mã lỗi; không gửi khóa hoặc ảnh chụp nội dung Secrets.
 
@@ -145,7 +147,7 @@ models.py               Pydantic JSON Schema cho phản hồi AI
 assessment.py           Kiểm tra căn cứ và tính rubric 5 điểm
 authorship.py           Lọc câu nghi vấn theo căn cứ, không xác nhận tác giả
 level_review.py         Đối chiếu một số mẫu/từ đã biết và nhận xét trình độ có trích dẫn
-gemini_service.py       Google GenAI, timeout, kiểm tra dữ liệu, xử lý lỗi
+gemini_service.py       DeepSeek Flash, Groq Qwen và Gemini, timeout, kiểm tra dữ liệu, xử lý lỗi
 workflow.py             State machine, bản nháp, checklist và sổ tay
 rendering.py            Diff an toàn, đếm ký tự Unicode
 exporter.py             Xuất Word bằng python-docx trong bộ nhớ

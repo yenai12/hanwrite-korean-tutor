@@ -172,6 +172,9 @@ def render_chat(session, settings: ServerSettings):
         try:
             with st.spinner("Gia sư đang đọc bài của bạn…"):
                 provider_kwargs = {}
+                if settings.deepseek_api_key:
+                    provider_kwargs["deepseek_api_key"] = settings.deepseek_api_key
+                    provider_kwargs["deepseek_model"] = settings.deepseek_model
                 if settings.groq_api_key:
                     provider_kwargs["groq_api_key"] = settings.groq_api_key
                     provider_kwargs["groq_model"] = settings.groq_model
@@ -356,6 +359,7 @@ def main():
     st.set_page_config(page_title="Hanwrite · Gia sư luyện viết tiếng Hàn", page_icon="🌿", layout="wide")
     st.markdown(f"<style>{(BASE_DIR / 'styles.css').read_text(encoding='utf-8')}</style>", unsafe_allow_html=True)
     # Xóa dữ liệu của ô nhập khóa ở phiên bản cũ nếu người dùng còn giữ phiên mở.
+    st.session_state.pop("deepseek_api_key", None)
     st.session_state.pop("gemini_api_key", None)
     st.session_state.pop("groq_api_key", None)
     settings = load_server_settings(BASE_DIR / ".env", st.secrets)

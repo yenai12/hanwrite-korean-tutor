@@ -4,13 +4,16 @@ from pathlib import Path
 from unittest.mock import patch
 
 from settings import (
+    DEFAULT_DEEPSEEK_MODEL,
     DEFAULT_GEMINI_THINKING_LEVEL,
     DEFAULT_MODEL,
     DEFAULT_QWEN_MODEL,
+    DEEPSEEK_PRIORITY_CHAIN,
     MODEL_PRIORITY_CHAIN,
     QWEN_PRIORITY_CHAIN,
     ServerSettings,
     load_server_settings,
+    resolve_deepseek_model_name,
     resolve_model_name,
     resolve_qwen_model_name,
     resolve_thinking_level,
@@ -22,6 +25,8 @@ class ServerSettingsTests(unittest.TestCase):
         environment = patch.dict(
             "os.environ",
             {
+                "DEEPSEEK_API_KEY": "",
+                "DEEPSEEK_MODEL": "",
                 "GEMINI_API_KEY": "",
                 "GOOGLE_API_KEY": "",
                 "GEMINI_MODEL": "",
@@ -147,6 +152,22 @@ class ServerSettingsTests(unittest.TestCase):
         self.assertNotIn("groq-local", repr(settings))
         self.assertNotIn("groq-local", str(settings))
         self.assertFalse(ServerSettings().has_api_key)
+
+    def test_deepseek_flash_settings_and_aliases_never_leak_key(self):
+        self.assertEqual(DEFAULT_DEEPSEEK_MODEL, "deepseek-flash")
+        self.assertEqual(DEEPSEEK_PRIORITY_CHAIN, ("deepseek-flash",))
+        for raw_name in ("  ", "deepseek-v4.1-flash", "deepseek/deepseek-flash", "deepseek/deepseek-v4.1-flash", "deepseek flash"):
+            with self.subTest(raw_name=raw_name):
+                self.assertEqual(resolve_deepseek_model_name(raw_name), "deepseek-flash")
+        self.assertEqual(resolve_deepseek_model_name(" deepseek-chat "), "deepseek-chat")
+        with patch("settings.dotenv_values", return_value={"DEEPSEEK_API_KEY": " ds-local ", "DEEPSEEK_MODEL": "deepseek-v4.1-flash"}), \
+             patch.dict("os.environ", {"DEEPSEEK_API_KEY": "ds-env"}):
+            settings = load_server_settings(self.env_file, {"DEEPSEEK_API_KEY": "ds-cloud"})
+        self.assertEqual(settings.deepseek_api_key, "ds-local")
+        self.assertEqual(settings.deepseek_model, "deepseek-flash")
+        self.assertTrue(settings.has_api_key)
+        self.assertNotIn("ds-local", repr(settings))
+        self.assertNotIn("ds-local", str(settings))
 
 
 if __name__ == "__main__":
